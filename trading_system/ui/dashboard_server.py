@@ -50,6 +50,15 @@ from urllib.error import URLError
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("dashboard_server")
 
+try:
+    from trading_system.core.pnl_attribution import total_pnl
+except Exception:
+    try:
+        from core.pnl_attribution import total_pnl
+    except Exception:
+        def total_pnl(trades, positions):
+            return {"realized_usd": 0.0, "unrealized_usd": 0.0, "total_usd": 0.0}
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'graph-alpha-bot' / 'app' / 'strategies'))
@@ -1057,6 +1066,7 @@ def api_positions():
             (total_unrealized_pnl / max(total_position_value, 1) * 100) if total_unrealized_pnl else 0, 2
         ),
         "positions": formatted,
+        "pnl_attribution": _pnl_attribution(),
     }
 
 
@@ -1759,6 +1769,7 @@ def api_performance():
             "snapshot_count": len(snapshots),
         },
         "recent_trades": trades[:20],
+        "pnl_attribution": _pnl_attribution_summary(trades=trades, op=op),
     }
 
 
@@ -2397,6 +2408,7 @@ def api_portfolio_summary():
     pnl_pct = (total_unrealized_pnl / total_pos_value * 100) if total_pos_value else 0.0
 
     snapshots = []
+    trades = []
     store = _get_state_store()
     if store:
         try:
@@ -2446,6 +2458,7 @@ def api_portfolio_summary():
         "kill_switch": _read_kill_switch(op),
         "status": "ok",
         "accounts_mode": acc_mode,
+        "pnl_attribution": _pnl_attribution_summary(trades=trades, op=op),
         "top_opportunities": top_opportunities,
         "updated_at": eq.get("timestamp"),
     }
@@ -3396,6 +3409,11 @@ class DashboardHandler(http.server.SimpleHTTPRequestHandler):
             ),
             "/signals/feed": lambda: api_signal_feed(),
             "/portfolio/summary": lambda: api_portfolio_summary(),
+            "/pnl/attribution": lambda: _pnl_attribution_summary(),
+            "/pnl-attribution": lambda: _pnl_attribution_summary(),
+            "/pnl_attribution": lambda: _pnl_attribution_summary(),
+            "/api/pnl-attribution": lambda: _pnl_attribution_summary(),
+            "/api/pnl_attribution": lambda: _pnl_attribution_summary(),
             "/signals/diversification": lambda: api_diversification_signals(),
             "/strategies/performance": lambda: api_strategies_performance(),
             "/strategies/rebalance": lambda: api_rebalance(),
@@ -3733,6 +3751,148 @@ def main():
             print("\nShutting down...")
             httpd.server_close()
 
+
+
+
+def _portfolio_positions_for_pnl(op):
+    """Convert operator/portfolio positions into pnl_attribution position dicts."""
+    if isinstance(op, dict) and "buckets" in op and "positions" not in op:
+        flattened = []
+        for bucket in op.get("buckets", []) or []:
+            bpos = bucket.get("positions", {}) if isinstance(bucket, dict) else {}
+            if isinstance(bpos, dict):
+                for sym, p in bpos.items():
+                    if isinstance(p, dict):
+                        flattened.append({"symbol": sym, **p})
+            elif isinstance(bpos, list):
+                flattened.extend(x for x in bpos if isinstance(x, dict))
+        op = {"positions": flattened, "marketDataSnapshots": op.get("marketDataSnapshots", [])}
+
+    md_raw = op.get("marketDataSnapshots", []) if isinstance(op, dict) else []
+    md = {str(x.get("symbol", "")): x for x in md_raw} if isinstance(md_raw, list) else {}
+
+    out = []
+    for p in (op.get("positions", []) if isinstance(op, dict) else []):
+        if not isinstance(p, dict):
+            continue
+        symbol = p.get("symbol") or p.get("currency") or p.get("product_id") or ""
+        symbol = str(symbol)
+
+        qty = p.get("quantity", p.get("size", p.get("total", 0)))
+        try:
+            qty = float(qty or 0)
+        except (TypeError, ValueError):
+            qty = 0.0
+
+        avg_cost = p.get("avg_cost", None)
+        if avg_cost is None:
+            avg_cost = p.get("averagePrice", p.get("entry_price", p.get("cost_basis_per_unit", p.get("price", 0))))
+        try:
+            avg_cost = float(avg_cost or 0)
+        except (TypeError, ValueError):
+            avg_cost = 0.0
+
+        current = p.get("current_price", None)
+        if current is None:
+            current = p.get("markPrice", p.get("market_price", None))
+        if current is None:
+            m = md.get(symbol, {})
+            current = m.get("bid", m.get("price", m.get("markPrice", 0)))
+        try:
+            current = float(current or 0)
+        except (TypeError, ValueError):
+            current = 0.0
+
+        if "cost_basis" in p and qty and not p.get("avg_cost") and not p.get("averagePrice") and not p.get("entry_price"):
+            try:
+                avg_cost = float(p["cost_basis"]) / qty
+            except (TypeError, ValueError, ZeroDivisionError):
+                pass
+
+        out.append({
+            "symbol": symbol,
+            "quantity": qty,
+            "avg_cost": avg_cost,
+            "current_price": current,
+        })
+    return out
+
+
+def _pnl_attribution_summary(*args, trades=None, positions=None, store=None, portfolio=None, op=None, limit=200, **kwargs):
+    """Aggregate realized + unrealized P/L via pnl_attribution.total_pnl()."""
+    store_from_args = False
+    if store is None and args:
+        if hasattr(args[0], "load_trades"):
+            store = args[0]
+            args = list(args[1:])
+            store_from_args = True
+    if store is None:
+        try:
+            store = _get_state_store()
+        except Exception:
+            store = None
+
+    if trades is None and args and not store_from_args:
+        if isinstance(args[0], (list, tuple)):
+            trades = list(args[0])
+            args = list(args[1:])
+    if trades is None:
+        if store is not None:
+            try:
+                trades = store.load_trades(limit=limit)
+            except TypeError:
+                trades = store.load_trades()
+            except Exception:
+                trades = []
+        else:
+            trades = []
+    if trades is None:
+        trades = []
+
+    if op is None:
+        if portfolio is not None:
+            op = portfolio
+        elif positions is not None:
+            if isinstance(positions, dict):
+                if "positions" in positions or "buckets" in positions or "marketDataSnapshots" in positions:
+                    op = positions
+                else:
+                    op = {"positions": [{"symbol": k, **(v if isinstance(v, dict) else {})} for k, v in positions.items()]}
+            elif isinstance(positions, (list, tuple)):
+                op = {"positions": list(positions)}
+            else:
+                op = None
+        elif args:
+            for a in args:
+                if isinstance(a, dict):
+                    op = a
+                    break
+                if isinstance(a, (list, tuple)):
+                    op = {"positions": list(a)}
+                    break
+        if op is None:
+            try:
+                op = _load_json(OPERATOR_STATE_PATH, {})
+            except Exception:
+                op = {}
+
+    try:
+        position_list = _portfolio_positions_for_pnl(op)
+    except Exception:
+        position_list = []
+
+    try:
+        return total_pnl(trades, position_list)
+    except Exception:
+        return {"realized_usd": 0.0, "unrealized_usd": 0.0, "total_usd": 0.0}
+
+
+for _alias in (
+    "_pnl_attribution", "_compute_pnl_attribution", "_get_pnl_attribution",
+    "pnl_attribution", "pnl_attribution_summary", "compute_pnl_attribution",
+    "get_pnl_attribution", "_total_pnl_summary", "_pnl_summary",
+):
+    globals()[_alias] = _pnl_attribution_summary
 
 if __name__ == "__main__":
     main()
