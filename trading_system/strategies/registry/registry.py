@@ -52,6 +52,9 @@ from strategies.ensemble.regime_switching_blend import RegimeSwitchingBlendStrat
 from strategies.sentiment.price_acceleration import PriceAccelerationSentimentStrategy
 from strategies.sentiment.return_dispersion import ReturnDispersionFearGreedStrategy
 from strategies.sentiment.volume_attention import VolumeAttentionMomentumStrategy
+from strategies.attention_decision_strategy import (
+    AttentionDecisionStrategyFactory,
+)
 from strategies.timeseries.dfa_alpha import DFAAlphaRegimeStrategy
 from strategies.timeseries.hurst_regime import HurstRegimeStrategy
 from strategies.timeseries.sample_entropy import SampleEntropyRegimeStrategy
@@ -146,6 +149,10 @@ def load_strategies() -> list:
         VpinProxyStrategy(),
         ReturnDispersionFearGreedStrategy(),
         VolumeAttentionMomentumStrategy(),
+        AttentionDecisionStrategyFactory.create_balanced(),
+        AttentionDecisionStrategyFactory.create_conservative(),
+        AttentionDecisionStrategyFactory.create_aggressive(),
+        AttentionDecisionStrategyFactory.create_fast(),
         PriceAccelerationSentimentStrategy(),
         HurstRegimeStrategy(),
         DFAAlphaRegimeStrategy(),
@@ -203,3 +210,26 @@ def load_strategies() -> list:
 
 def strategy_metadata_index() -> dict[str, dict]:
     return {strategy.strategy_id: strategy.metadata() for strategy in load_strategies()}
+
+
+# Compatibility: expose ``StrategyRegistry`` even though it lives in the shadowed
+# top-level ``strategies/registry.py`` module.
+try:
+    import importlib.util as _ilu
+    import os as _os
+
+    _path = _os.path.join(_os.path.dirname(_os.path.dirname(__file__)), "registry.py")
+    _spec = _ilu.spec_from_file_location("_catalog_strategy_registry_shim_compat", _path)
+    _mod = _ilu.module_from_spec(_spec)
+    _spec.loader.exec_module(_mod)
+    StrategyRegistry = _mod.StrategyRegistry
+except Exception:
+    class StrategyRegistry:  # type: ignore[no-redef]
+        def __init__(self, *args, **kwargs):
+            self.strategies = {}
+
+        def register(self, strategy, key=None, author=None):
+            if key is None:
+                key = type(strategy).__name__
+            self.strategies[key] = strategy
+            return key

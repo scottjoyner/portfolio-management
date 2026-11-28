@@ -13,8 +13,18 @@ import pytest
 
 def _stub_event_markets():
     """Inject no-op event_markets modules so top-level imports succeed."""
+    # Don't stub if the real package is available
+    try:
+        import event_markets as _real_em
+        if hasattr(_real_em, "__path__") and _real_em.__path__:
+            return
+    except ImportError:
+        pass
     if "event_markets" in sys.modules:
-        return
+        # If it's a real module (has __path__), don't stub
+        existing = sys.modules["event_markets"]
+        if getattr(existing, "__path__", None):
+            return
     pkg = types.ModuleType("event_markets")
     pkg.__path__ = []
     sys.modules["event_markets"] = pkg

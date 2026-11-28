@@ -8,7 +8,7 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from analytics.metrics.live_transfer import BacktestRealismScorer, SimulationAssumptions
-from research.hypothesis_registry import HypothesisRegistry
+from .hypothesis_registry import HypothesisRegistry
 
 
 @dataclass

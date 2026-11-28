@@ -26,6 +26,19 @@ _fp.__path__ = []
 sys.modules["storage.postgres"] = _fp
 _fsess = types.ModuleType("storage.postgres.session")
 _fsess.init_db = lambda *a, **k: None
+# Guard: keep a real get_db available for downstream conftests (e2e/integration).
+try:
+    _real_get_db = sys.modules["storage.postgres.session"].get_db
+except Exception:
+    import os, importlib.util as _ilu
+    _repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+    _sp = os.path.join(_repo_root, "storage", "postgres", "session.py")
+    _spec = _ilu.spec_from_file_location("_real_storage_postgres_session_guard_worker", _sp)
+    _mod = _ilu.module_from_spec(_spec)
+    assert _spec.loader is not None
+    _spec.loader.exec_module(_mod)
+    _real_get_db = _mod.get_db
+_fsess.get_db = _real_get_db
 sys.modules["storage.postgres.session"] = _fsess
 
 from trading_system.apps.worker import main as main_mod

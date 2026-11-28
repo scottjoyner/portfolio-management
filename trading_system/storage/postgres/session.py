@@ -1,26 +1,19 @@
+"""Compatibility shim to canonical storage.postgres.session."""
+
 from __future__ import annotations
 
-from collections.abc import Generator
-from typing import Any
+import importlib.util
+import os
 
-from sqlalchemy import create_engine
-from sqlalchemy.orm import Session, sessionmaker
+_REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+_CANONICAL_PATH = os.path.join(_REPO_ROOT, "storage", "postgres", "session.py")
 
-_engine: Any = None
-_SessionLocal: Any = None
+_spec = importlib.util.spec_from_file_location("_canonical_storage_postgres_session", _CANONICAL_PATH)
+_canonical = importlib.util.module_from_spec(_spec)
+assert _spec.loader is not None
+_spec.loader.exec_module(_canonical)
 
+for _name in list(getattr(_canonical, "__all__", [])):
+    globals()[_name] = getattr(_canonical, _name)
 
-def init_db(database_url: str) -> None:
-    global _engine, _SessionLocal
-    _engine = create_engine(database_url, pool_pre_ping=True, pool_size=5, max_overflow=10)
-    _SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=_engine)
-
-
-def get_db() -> Generator[Session, None, None]:
-    if _SessionLocal is None:
-        raise RuntimeError("Database not initialized; call init_db() first")
-    db = _SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
+__all__ = list(getattr(_canonical, "__all__", []))

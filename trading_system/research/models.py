@@ -191,6 +191,6 @@ def create_research_engine(db_session=None):
     Returns:
         HypothesisGenerator configured with database storage
     """
-    from research.hypothesis_generator import HypothesisGenerator
+    from .hypothesis_generator import HypothesisGenerator
     
     return HypothesisGenerator()

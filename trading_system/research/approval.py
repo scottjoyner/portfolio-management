@@ -7,8 +7,8 @@ from uuid import uuid4
 
 from sqlalchemy.orm import Session
 
-from research.certification import BacktestCertificationService
-from research.hypothesis_registry import HypothesisRegistry
+from .certification import BacktestCertificationService
+from .hypothesis_registry import HypothesisRegistry
 from storage.postgres.models import StrategyApproval, TradeApproval, StrategyConfig, StrategyHypothesis
 from storage.postgres.repository import OpsRepository
 

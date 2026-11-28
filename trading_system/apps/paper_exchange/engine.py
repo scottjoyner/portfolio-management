@@ -7,7 +7,7 @@ from decimal import Decimal
 from typing import Any
 from uuid import uuid4
 
-from execution.queue_model.models import SimpleQueueModel
+from trading_system.execution.queue_model.models import SimpleQueueModel
 from core.events.ws_hub import hub
 
 

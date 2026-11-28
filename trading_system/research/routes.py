@@ -9,10 +9,10 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from research.approval import ApprovalService
-from research.certification import BacktestCertificationService
-from research.hypothesis_registry import HypothesisRegistry
-from research.incubation import IncubationService
+from .approval import ApprovalService
+from .certification import BacktestCertificationService
+from .hypothesis_registry import HypothesisRegistry
+from .incubation import IncubationService
 from storage.postgres.repository import OpsRepository
 from storage.postgres.session import get_db
 

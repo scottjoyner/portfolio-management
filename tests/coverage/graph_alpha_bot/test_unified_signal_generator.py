@@ -30,7 +30,8 @@ with open(_STUB_PATH, "w") as _f:
 _orig_spec = _ilu.spec_from_file_location
 def _patched_spec(name, location, *a, **k):
     return _orig_spec(name, _STUB_PATH, *a, **k)
-_mock.patch.object(_ilu, "spec_from_file_location", _patched_spec).start()
+_patcher = _mock.patch.object(_ilu, "spec_from_file_location", _patched_spec)
+_patcher.start()
 
 import graph_alpha_bot.app.strategies.unified_signal_generator as m
 from graph_alpha_bot.app.strategies.unified_signal_generator import (
@@ -41,6 +42,9 @@ from graph_alpha_bot.app.strategies.unified_signal_generator import (
     UnifiedTradingSignal,
     SignalDirection,
 )
+
+
+_patcher.stop()
 
 
 def _kg():

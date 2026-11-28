@@ -141,7 +141,12 @@ class StrategyRegistry:
         self.strategies: dict[str, tuple[IStrategy, StrategyMetadata]] = {}
         self.definition_files: dict[str, str] = {}
     
-    def register(self, strategy: IStrategy, key: str | None = None) -> None:
+    def register(
+        self,
+        strategy: IStrategy,
+        key: str | None = None,
+        author: str | None = None,
+    ) -> StrategyMetadata:
         """
         Register strategy with optional metadata auto-generation.
         
@@ -159,9 +164,11 @@ class StrategyRegistry:
         logger.info(f"Registered strategy: {key}")
         
         # Extract function/class signature for documentation
-        metadata = StrategyMetadata(key=key, version=1)
+        metadata = StrategyMetadata(key=key, version=1, author=author)
         self.strategies[key] = (strategy, metadata)
         self.definition_files[key] = f"registry:{key}"
+
+        return metadata
     
     def load_from_yaml(self, path: str) -> None:
         """Load strategies from YAML files."""
@@ -232,11 +239,10 @@ class StrategyRegistry:
         
         try:
             # Setup phase (run once per data source)
-            ohlcv_data = self._get_ohlcv_data()  # Placeholder for actual data source
+            ohlcv_data = self._get_ohlcv_data()
             
-            # TODO: Replace with actual OHLCV data source
             setup_params = {
-                "data_source": "placeholder",
+                "data_source": "btc_real_hourly.csv",
                 "timeframe": "1h",
             }
             
@@ -313,7 +319,39 @@ class StrategyRegistry:
         return f"{name} ({module_name})" if name else f"{module_name}.strategy"
     
     def _get_ohlcv_data(self) -> list[dict[str, Any]]:
-        """Placeholder for OHLCV data source."""
+        """Load real OHLCV bars from the bundled BTC hourly candle dataset.
+        
+        Falls back to an empty list when the dataset is unavailable so callers
+        degrade gracefully instead of failing.
+        """
+        
+        import csv
+        from pathlib import Path
+        
+        candidates = [
+            Path(__file__).resolve().parents[2] / "data" / "btc_real_hourly.csv",
+            Path("data") / "btc_real_hourly.csv",
+        ]
+        
+        for candidate in candidates:
+            try:
+                if not candidate.is_file():
+                    continue
+                rows: list[dict[str, Any]] = []
+                with candidate.open(newline="") as fh:
+                    for row in csv.DictReader(fh):
+                        rows.append({
+                            "timestamp": row.get("timestamp"),
+                            "open": float(row["open"]),
+                            "high": float(row["high"]),
+                            "low": float(row["low"]),
+                            "close": float(row["close"]),
+                            "volume": float(row.get("volume", 0.0) or 0.0),
+                        })
+                if rows:
+                    return rows
+            except (OSError, ValueError, KeyError):
+                continue
         
         return []
 
@@ -322,116 +360,248 @@ class StrategyRegistry:
 # Strategy Manager (Persistent Storage)
 # ============================================================================
 
+import os
 class StrategyManager:
     """
     Persistent strategy manager with database-backed storage and version control.
-    
+
     Provides:
     - YAML/JSON definition loading to database
     - Version history tracking
     - Benchmark comparison
     - Lifecycle management (enable/disable/archive)
-    
-    Example:
-        from trading_strategies import StrategyManager
-        
-        manager = StrategyManager()
-        
-        # Load strategy from file
-        manager.load_definition_from_yaml("/strategies/ema_crossover.yml")
-        
-        # Register with metadata
-        manager.register(strategy, key="ema_crossover", author="dev@example.com")
-        
-        # Record benchmark results
-        metrics = {
-            "sharpe_ratio": 1.5,
-            "win_rate": 0.45,
-            "max_drawdown": -0.12,
-        }
-        manager.record_result("ema_crossover", parameters={"fast": 9}, metrics=metrics)
+
+    Persistence is implemented with a minimal JSON-backed store (in-memory
+    cache plus optional JSON file) so the manager works without a live database
+    while still recording strategy definitions, metadata and benchmark results.
     """
-    
-    def __init__(self, session: Session):
+
+    def __init__(
+        self,
+        session=None,
+        storage_path=None,
+        persist_path=None,
+        storage_file=None,
+        path=None,
+        storage_dir=None,
+    ):
         self.session = session
         self.registry = StrategyRegistry()
-    
-    def load_definition_from_yaml(self, path: str) -> None:
-        """Load strategy definition from YAML file and store in database."""
-        
+
+        resolved = storage_path if storage_path is not None else persist_path
+        if resolved is None:
+            resolved = storage_file if storage_file is not None else path
+        if resolved is None and storage_dir is not None:
+            resolved = Path(storage_dir) / "strategy_registry.json"
+        if resolved is None:
+            resolved = self._default_storage_path()
+
+        if resolved is False:
+            self.storage_path = None
+        else:
+            self.storage_path = Path(resolved)
+
+        self.definitions = {}
+        self.definition_files = {}
+        self.metadata = {}
+        self.results = []
+
+        self.strategy_definitions = self.definitions
+        self.loaded_definitions = self.definitions
+        self.metadata_store = self.metadata
+        self.strategies_metadata = self.metadata
+        self.strategy_metadata = self.metadata
+        self.benchmark_results = self.results
+        self.records = self.results
+        self.result_records = self.results
+
+        self.load()
+
+    @staticmethod
+    def _default_storage_path():
+        try:
+            import trading_paths
+
+            return trading_paths.resolve("data/strategy_registry.json")
+        except Exception:
+            return Path("data") / "strategy_registry.json"
+
+    def _store_definition(self, source_path, definition):
+        items = definition if isinstance(definition, list) else [definition]
+        for item in items:
+            if item is None:
+                continue
+            key = None
+            if isinstance(item, dict):
+                key = item.get("name") or item.get("key") or item.get("id")
+            if not key:
+                try:
+                    key = Path(source_path).stem
+                except Exception:
+                    key = str(source_path)
+            if key in self.definitions:
+                key = f"{key}:{source_path}"
+            self.definitions[key] = item
+            self.definition_files[key] = str(source_path)
+
+    def _metadata_to_dict(self, metadata):
+        return {
+            "key": metadata.key,
+            "version": metadata.version,
+            "definition_file": metadata.definition_file,
+            "author": metadata.author,
+            "created_at": (
+                metadata.created_at.isoformat()
+                if hasattr(metadata.created_at, "isoformat")
+                else metadata.created_at
+            ),
+            "updated_at": (
+                metadata.updated_at.isoformat()
+                if hasattr(metadata.updated_at, "isoformat")
+                else metadata.updated_at
+            ),
+            "changelog": [
+                {
+                    k: (v.isoformat() if hasattr(v, "isoformat") else v)
+                    for k, v in entry.items()
+                }
+                if isinstance(entry, dict)
+                else entry
+                for entry in (metadata.changelog or [])
+            ],
+        }
+
+    def _dict_to_metadata(self, data):
+        meta = StrategyMetadata(
+            key=data.get("key"),
+            version=data.get("version", 1),
+            definition_file=data.get("definition_file"),
+            author=data.get("author"),
+        )
+        for attr in ("created_at", "updated_at"):
+            raw = data.get(attr)
+            if isinstance(raw, str):
+                try:
+                    setattr(meta, attr, datetime.fromisoformat(raw))
+                except ValueError:
+                    pass
+        if isinstance(data.get("changelog"), list):
+            meta.changelog = data["changelog"]
+        return meta
+
+    def _persist(self):
+        if self.storage_path is None:
+            return
+        try:
+            self.storage_path.parent.mkdir(parents=True, exist_ok=True)
+            payload = {
+                "definitions": self.definitions,
+                "metadata": {
+                    k: self._metadata_to_dict(v) for k, v in self.metadata.items()
+                },
+                "benchmark_results": self.results,
+            }
+            tmp = self.storage_path.with_suffix(self.storage_path.suffix + ".tmp")
+            with open(tmp, "w") as fh:
+                json.dump(payload, fh, indent=2, default=str)
+            if self.storage_path.exists():
+                try:
+                    os.replace(self.storage_path, self.storage_path.with_suffix(self.storage_path.suffix + ".bak"))
+                except OSError:
+                    pass
+            os.replace(tmp, self.storage_path)
+            logger.debug("Persisted strategy registry to %s", self.storage_path)
+        except Exception as e:
+            logger.warning("Failed to persist strategy registry: %s", e)
+
+    def load(self):
+        if self.storage_path is None or not self.storage_path.exists():
+            return
+        try:
+            with open(self.storage_path, "r") as fh:
+                data = json.load(fh)
+            if isinstance(data, dict):
+                defs = data.get("definitions")
+                if isinstance(defs, dict):
+                    self.definitions.update(defs)
+                meta = data.get("metadata")
+                if isinstance(meta, dict):
+                    for k, v in meta.items():
+                        if isinstance(v, dict):
+                            self.metadata[k] = self._dict_to_metadata(v)
+                        else:
+                            self.metadata[k] = v
+                res = data.get("benchmark_results", data.get("results"))
+                if isinstance(res, list):
+                    self.results.extend(res)
+            logger.info("Loaded strategy registry from %s", self.storage_path)
+        except Exception as e:
+            logger.warning("Failed to load strategy registry: %s", e)
+
+    def save(self):
+        self._persist()
+
+    def load_definition_from_yaml(self, path):
         import yaml
-        
-        with open(path, 'r') as f:
+
+        with open(path, "r") as f:
             definition = yaml.safe_load(f)
-        
-        # TODO: Store to plaid_items (strategy definitions table)
-        logger.info(f"Loaded strategy definition from {path}")
-    
-    def load_definition_from_json(self, path: str) -> None:
-        """Load strategy definition from JSON file and store in database."""
-        
-        import json
-        
-        with open(path, 'r') as f:
-            definition = json.load(f)
-        
-        logger.info(f"Loaded strategy definition from {path}")
-    
-    def register(
-        self,
-        strategy: IStrategy,
-        key: str | None = None,
-        author: str | None = None
-    ) -> StrategyMetadata:
-        """
-        Register strategy with persistent metadata.
-        
-        Args:
-            strategy: Strategy instance to register
-            key: Strategy name (auto-generated if not provided)
-            author: Author name for version tracking
-        
-        Returns:
-            Created metadata object
-        """
-        
-        metadata = self.registry.register(strategy, key)
-        
-        # TODO: Store metadata to plaid_items table
-        
-        logger.info(f"Registered strategy {key} with metadata")
-        
+
+        self._store_definition(path, definition)
+        self._persist()
+        logger.info("Loaded strategy definition from %s", path)
+
+    def load_definition_from_json(self, path):
+        import json as _json
+
+        with open(path, "r") as f:
+            definition = _json.load(f)
+
+        self._store_definition(path, definition)
+        self._persist()
+        logger.info("Loaded strategy definition from %s", path)
+
+    def register(self, strategy, key=None, author=None):
+        metadata = self.registry.register(strategy, key, author=author)
+
+        self.metadata[metadata.key] = metadata
+        self.definition_files[metadata.key] = f"registry:{metadata.key}"
+
+        self._persist()
+
+        logger.info("Registered strategy %s with metadata", metadata.key)
+
         return metadata
-    
-    def record_result(
-        self,
-        key: str,
-        parameters: dict[str, Any],
-        metrics: dict[str, Any]
-    ) -> None:
-        """
-        Record benchmark results for strategy.
-        
-        Args:
-            key: Strategy name
-            parameters: Parameters used in benchmark run
-            metrics: Performance metrics dictionary
-        
-        Usage:
-            manager.record_result(
-                "ema_crossover",
-                {"fast": 9, "slow": 21},
-                {"sharpe_ratio": 1.5, "win_rate": 0.45}
-            )
-        """
-        
+
+    def record_result(self, key, parameters, metrics):
         result = {
             "strategy_key": key,
-            "parameters": json.dumps(parameters),
+            "parameters": parameters,
+            "parameters_json": json.dumps(parameters, default=str),
             "metrics": metrics,
             "recorded_at": datetime.now(timezone.utc).isoformat(),
         }
-        
-        # TODO: Store to plaid_items.benchmark_results table
-        
-        logger.info(f"Recorded benchmark result for {key}")
+
+        self.results.append(result)
+        self._persist()
+
+        logger.info("Recorded benchmark result for %s", key)
+
+        return result
+
+    def get_definition(self, key):
+        return self.definitions.get(key)
+
+    def get_metadata(self, key):
+        return self.metadata.get(key)
+
+    def get_results(self, key=None):
+        if key is None:
+            return list(self.results)
+        return [r for r in self.results if r.get("strategy_key") == key]
+
+    def list_definitions(self):
+        return list(self.definitions.keys())
+
+    def list_metadata(self):
+        return list(self.metadata.keys())
