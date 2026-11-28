@@ -139,13 +139,25 @@ PredictionMarket (mid_price=0.75)
 - `BTCDXYCorrelation` (`strategy_engine.py`) — Yahoo Finance BTC-USD × DXY rolling 90-day
   correlation; > 2σ deviation from 1yr mean → reversion trade. Macro cross-asset signal.
 
+**Attention-based Decision Models (tiny decision makers)** — Lightweight transformer models for market data processing:
+- `trading_system/models/attention_decision.py` — Core `AttentionDecisionModel` with `MarketAttentionEncoder` (multi-head self-attention) and `DecisionHead` (MLP + sigmoid). Outputs BUY/SELL/HOLD with confidence scores.
+- `trading_system/models/feature_extraction.py` — `MarketFeatureExtractor` converts raw OHLCV to normalized features (returns, volatility, volume ratio, price position, momentum).
+- `trading_system/strategies/attention_decision_strategy.py` — `AttentionDecisionStrategy` wrapper compatible with existing strategy framework. Four variants registered:
+  - `attention_decision` (balanced, conf=0.60, seq=64, d_model=64)
+  - `attention_decision_conservative` (conf=0.75, seq=64, d_model=64)
+  - `attention_decision_aggressive` (conf=0.50, seq=64, d_model=64)
+  - `attention_decision_fast` (conf=0.55, seq=32, d_model=32)
+- Integrated into `SignalAggregator` via `_get_attention_signals()` — combines with Rust strategy signals before backtest validation.
+- ONNX export support via `trading_system/models/export_onnx.py` for deployment.
+- Documentation: `docs/attention_decision_models.md`
+
 ### SignalAggregator — Universe-Wide Cross-Product Ranking
 
-**`trading_system/core/signal_aggregator.py`** — Runs all 25 Rust strategies on every product simultaneously, backtest-validates each signal, computes long-term trend, and produces `UnifiedSignal` per product with a unified score (-1 to +1) and cross-product priority.
+**`trading_system/core/signal_aggregator.py`** — Runs all 25 Rust strategies on every product simultaneously, backtest-validates each signal, computes long-term trend, and produces `UnifiedSignal` per product with a unified score (-1 to +1) and cross-product priority. **Optionally includes attention-based decision model signals** (enabled by default, configurable via `use_attention` parameter).
 
 **`UnifiedSignal` fields:**
 - `unified_score` — net direction magnitude (-1 strong SELL to +1 strong BUY)
-- `consensus_score` — weighted consensus from all 25 strategies
+- `consensus_score` — weighted consensus from all 25 strategies + attention model
 - `backtest_quality` — avgs `win_rate × sharpe × profit_factor` of passing strategies
 - `trend_score` — long-term trend from 50/200 SMA, ADX, volume ratio
 - `conviction` — fraction of strategies agreeing on dominant direction
@@ -167,6 +179,7 @@ PredictionMarket (mid_price=0.75)
 top_coinbase_pairs(n=50) → fetch_candles_batch(50 pairs)
   → SignalAggregator.scan_universe()
     → Rust evaluate_all (0.04ms × 50 = 2ms)
+    → Attention model inference (optional, ~2-3ms)
     → batch_backtest_rust (rayon, ~2ms)
     → _compute_trend (50/200 SMA + ADX + volume)
     → _compute_unified (consensus × bt_quality × trend × conviction)

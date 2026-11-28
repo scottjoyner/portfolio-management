@@ -5,9 +5,10 @@ Architecture:
   Rust evaluate_all (25 strategies)  ──┐
   Backtest validator (rayon)         ──┤──→ SignalAggregator
   Long-term trend indicators         ──┘     ↓
-                                       UnifiedSignal per product
-                                          → rank by priority
-                                          → top N = execution candidates
+  Attention decision model           ──┤
+                                        UnifiedSignal per product
+                                           → rank by priority
+                                           → top N = execution candidates
 """
 
 from __future__ import annotations
@@ -25,6 +26,12 @@ log = logging.getLogger(__name__)
 _rust_core = None
 _HAS_RUST = False
 _batch_backtest_rust = None
+
+# Attention model integration
+_attention_model = None
+_attention_extractor = None
+_attention_trained = False
+_HAS_ATTENTION = False
 
 
 def _ensure_rust():
@@ -48,9 +55,98 @@ def _ensure_rust():
         _batch_backtest_rust = b
     except ImportError:
         log.warning("batch_backtest_rust not available — backtest quality disabled")
-        _batch_backtest_rust = None
 
 
+def _ensure_attention():
+    """Initialize the regime-conditioned attention decision model for signal generation.
+
+    The model is only treated as *trained* (and therefore allowed to emit
+    signals) when a checkpoint can be loaded from disk.  An untrained
+    (random-weight) model is never allowed to inject signals into the
+    trading pipeline — it is kept available for diagnostics but stays
+    silent.  This is controlled by the ``ATTENTION_MODEL_CHECKPOINT`` env
+    var or a small set of default checkpoint locations.
+    """
+    global _attention_model, _attention_extractor, _HAS_ATTENTION, _attention_trained
+    if _HAS_ATTENTION:
+        return
+    try:
+        import os
+        import torch
+        from trading_system.models import (
+            create_regime_conditioned_model,
+            create_feature_extractor,
+            REGIME_LABELS,
+        )
+
+        _ckpt_env = os.environ.get("ATTENTION_MODEL_CHECKPOINT") or os.environ.get("ATTENTION_CHECKPOINT_PATH")
+        _default_paths = [
+            "models/checkpoints/best_model.pth",
+            "trading_system/models/checkpoints/best_model.pth",
+            "models/best_model.pth",
+        ]
+        ckpt_path = None
+        if _ckpt_env and os.path.isfile(_ckpt_env):
+            ckpt_path = _ckpt_env
+        else:
+            for pth in _default_paths:
+                if os.path.isfile(pth):
+                    ckpt_path = pth
+                    break
+
+        seq_len = 64
+        d_model = 64
+        n_heads = 4
+        n_layers = 2
+        if ckpt_path is not None:
+            try:
+                checkpoint = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+                config_dict = checkpoint.get("config") if isinstance(checkpoint, dict) else None
+                if isinstance(config_dict, dict):
+                    seq_len = int(config_dict.get("sequence_length", seq_len))
+                    d_model = int(config_dict.get("d_model", d_model))
+                    n_heads = int(config_dict.get("n_heads", n_heads))
+                    n_layers = int(config_dict.get("n_encoder_layers", n_layers))
+            except Exception as e:
+                log.warning("Could not read attention checkpoint config from %s: %s", ckpt_path, e)
+                ckpt_path = None
+
+        _attention_model = create_regime_conditioned_model(
+            sequence_length=seq_len,
+            d_model=d_model,
+            n_heads=n_heads,
+            n_encoder_layers=n_layers,
+        )
+        _attention_extractor = create_feature_extractor(
+            feature_dim=6,
+            sequence_length=seq_len,
+        )
+
+        trained = False
+        if ckpt_path is not None:
+            try:
+                checkpoint = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+                state_dict = checkpoint.get("model_state_dict", checkpoint) if isinstance(checkpoint, dict) else checkpoint
+                _attention_model.load_state_dict(state_dict, strict=False)
+                trained = True
+                log.info("Loaded trained attention model from %s", ckpt_path)
+            except Exception as e:
+                log.warning("Failed to load attention checkpoint %s: %s", ckpt_path, e)
+                trained = False
+
+        _attention_model.eval()
+        _HAS_ATTENTION = True
+        _attention_trained = trained
+        if not trained:
+            log.info("Attention model running UNTRAINED - signals disabled (set ATTENTION_MODEL_CHECKPOINT to enable)")
+    except ImportError:
+        log.debug("PyTorch not available - attention model disabled")
+        _HAS_ATTENTION = False
+        _attention_trained = False
+    except Exception as e:
+        log.warning(f"Failed to initialize attention model: {e}")
+        _HAS_ATTENTION = False
+        _attention_trained = False
 @dataclass
 class UnifiedSignal:
     """Aggregated signal for one product across all strategies.
@@ -110,8 +206,10 @@ class SignalAggregator:
             print(r.short_report())
     """
 
-    def __init__(self):
+    def __init__(self, use_attention: bool = True):
         _ensure_rust()
+        if use_attention:
+            _ensure_attention()
         self._bt_cache: Dict[str, Any] = {}
         self._bt_cache_lock = threading.Lock()
         self._executor = ThreadPoolExecutor(max_workers=8, thread_name_prefix="agg")
@@ -202,12 +300,21 @@ class SignalAggregator:
         buys = [(n, c) for n, a, c, r in raw if a == "BUY"]
         sells = [(n, c) for n, a, c, r in raw if a == "SELL"]
 
-        if not buys and not sells:  # pragma: no cover
+        # Get attention model signals
+        attention_buys, attention_sells = self._get_attention_signals(
+            pid, base, opens, closes, volumes, highs, lows
+        )
+        
+        # Combine with traditional signals
+        all_buys = buys + attention_buys
+        all_sells = sells + attention_sells
+
+        if not all_buys and not all_sells:  # pragma: no cover
             return None
 
         # Backtest all signals
         try:
-            bt_map = self._backtest_one(pid, base, closes, volumes, highs, lows, buys + sells)
+            bt_map = self._backtest_one(pid, base, closes, volumes, highs, lows, all_buys + all_sells)
         except BaseException as e:
             log.debug("Backtest failed for %s: %s", pid, e)
             return None
@@ -219,7 +326,84 @@ class SignalAggregator:
         trend = self._compute_trend(closes, volumes, highs, lows)
 
         # Compute unified score
-        return self._compute_unified(pid, base, closes[-1], buys, sells, bt_map, trend)
+        return self._compute_unified(pid, base, closes[-1], all_buys, all_sells, bt_map, trend)
+
+    def _get_attention_signals(
+        self,
+        pid: str,
+        base: str,
+        opens: List[float],
+        closes: List[float],
+        volumes: List[float],
+        highs: List[float],
+        lows: List[float],
+    ) -> Tuple[List[Tuple[str, float]], List[Tuple[str, float]]]:
+        """Get signals from the regime-conditioned attention decision model."""
+        if not _HAS_ATTENTION or not _attention_trained or _attention_model is None or _attention_extractor is None:
+            return [], []
+            
+        try:
+            import torch
+            
+            # Extract features
+            features, mask = _attention_extractor.extract_sequence(
+                opens, highs, lows, closes, volumes,
+                _attention_model.config.sequence_length
+            )
+            
+            # Normalize
+            features = _attention_extractor.normalize_batch(features[None, ...])[0]
+            
+            # Convert to tensor
+            features_tensor = torch.from_numpy(features).unsqueeze(0)
+            mask_tensor = torch.from_numpy(mask).unsqueeze(0)
+            
+            # Get regime from Rust detector
+            regime_ids = None
+            if _HAS_RUST and _rust_core is not None:
+                try:
+                    regime_str, _, _, _, _ = _rust_core.detect_regime_py(
+                        closes, highs, lows, volumes, None, None
+                    )
+                    # Map regime string to index
+                    regime_map = {
+                        "strong_uptrend": 0,
+                        "weak_uptrend": 1,
+                        "ranging": 2,
+                        "weak_downtrend": 3,
+                        "strong_downtrend": 4,
+                        "high_volatility": 5,
+                        "low_volatility": 6,
+                        "unknown": 7,
+                    }
+                    regime_idx = regime_map.get(regime_str, 7)
+                    regime_ids = torch.tensor([regime_idx], dtype=torch.long)
+                except Exception as e:
+                    log.debug("Failed to detect regime for %s: %s", pid, e)
+            
+            # Inference with regime conditioning
+            with torch.no_grad():
+                predictions = _attention_model.predict(features_tensor, mask_tensor, regime_ids)
+                
+            pred = predictions[0]
+            
+            # Only generate signal if confidence is high enough
+            if pred['confidence'] < _attention_model.config.confidence_threshold:
+                return [], []
+                
+            action = pred['decision']
+            confidence = pred['confidence']
+            
+            if action == "BUY":
+                return [("attention_decision", confidence)], []
+            elif action == "SELL":
+                return [], [("attention_decision", confidence)]
+            else:
+                return [], []
+                
+        except Exception as e:
+            log.debug("Attention model inference failed for %s: %s", pid, e)
+            return [], []
 
     def _backtest_one(
         self,
