@@ -539,7 +539,7 @@ use (email, Slack webhook, PagerDuty) — it is intentionally not hardcoded.
 Notes:
 1. `run_production.py start` is systemd-aware and stays in the foreground when invoked by the unit.
 2. `deploy/portfolio-trader.service` is the canonical unit definition for future installs.
-3. If the installed unit drifts, copy the repo unit into `/etc/systemd/system/portfolio-trader.service` and run `sudo systemctl daemon-reload`.
+3. If the installed unit drifts, copy the repo unit into `/etc/systemd/system/portfolio-trader.service` and run `sudo systemctl daemon-reload`. This is a **deploy-time path on the target host**, not a repository path; `tests/test_documented_controls.py` intentionally exempts absolute paths from its "every named file exists" check because a clean CI runner has no systemd install. The versioned source of truth is `deploy/portfolio-trader.service`.
 
 ## Config Files
 

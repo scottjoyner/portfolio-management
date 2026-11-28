@@ -81,6 +81,13 @@ class TestEveryNamedScriptExists(unittest.TestCase):
             if "/" not in rel:
                 # Bare filenames can legitimately live in several places.
                 continue
+            if rel.startswith("/"):
+                # Deploy-time absolute paths (e.g. the installed unit at
+                # /etc/systemd/system/portfolio-trader.service) live on the
+                # target host, not in this tree. AGENTS.md marks them as
+                # deploy-only; a clean CI runner must not be required to have
+                # them. The repo-side unit is checked via CI_ENFORCED instead.
+                continue
             if not any((REPO_ROOT / base / rel).exists() for base in bases):
                 missing.append(rel)
         self.assertEqual(

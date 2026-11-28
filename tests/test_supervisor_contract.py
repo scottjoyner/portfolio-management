@@ -219,11 +219,41 @@ class TestTraderTestSuiteCannotDeleteOperatorData(unittest.TestCase):
 
     def _paths(self):
         import importlib.util
+        import logging
 
         spec = importlib.util.spec_from_file_location("v4suite", self.SUITE)
         module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        # The audited coverage suite calls logging.disable(logging.CRITICAL) at
+        # import time and never restores it. Importing it here leaked that into
+        # the rest of the pytest session, so every later
+        # assertLogs("optimizer", level="WARNING") saw no WARNING records --
+        # the five optimizer degradation/bracket-skip failures in python-critical.
+        # Production logging was correct; the test import was the defect.
+        disabled_before = logging.root.manager.disable
+        try:
+            spec.loader.exec_module(module)
+        finally:
+            logging.disable(disabled_before)
         return module, module._state_paths_to_clear(REPO_ROOT)
+
+    def test_importing_the_audited_suite_does_not_disable_logging(self):
+        """The audit must not silence logging for unrelated tests that follow.
+
+        Regression for the optimizer WARNING assertions: importing the suite
+        under audit used to call logging.disable(CRITICAL) and leave it set for
+        the whole session, making correct WARNING logs invisible to assertLogs.
+        """
+        import logging
+
+        before = logging.root.manager.disable
+        try:
+            self._paths()
+            self.assertEqual(
+                logging.root.manager.disable, before,
+                "audit imports must restore global logging state",
+            )
+        finally:
+            logging.disable(before)
 
     def test_deletion_set_never_contains_a_backup(self):
         module, paths = self._paths()

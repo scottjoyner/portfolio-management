@@ -45,8 +45,30 @@ def _guard_state():
 # Decision logic
 # ---------------------------------------------------------------------------
 
-def test_live_data_dir_points_at_the_repo_data_directory():
-    assert data_guard.live_data_dir().name == "data"
+def test_live_data_dir_points_at_the_repo_data_directory(tmp_path, monkeypatch):
+    """The guard resolves ``data/`` beside its own package, not at TRADING_DATA_DIR.
+
+    The old assertion also required ``paper_trader_v4_state.json`` to be present.
+    That file is live operator state and is deliberately untracked, so a clean
+    checkout never has it and CI failed on a host-dependent assumption. Keep the
+    repo-level resolution check, then re-anchor the resolver under tmp_path and
+    create the fixture state there so the visibility check stays hermetic.
+    """
+    repo_data = data_guard.live_data_dir()
+    assert repo_data.name == "data"
+    assert repo_data == pathlib.Path(__file__).resolve().parent.parent / "data", \
+        "the guard must point at the repository's data dir, not the session override"
+
+    anchor = tmp_path / "tests" / "data_guard.py"
+    anchor.parent.mkdir()
+    anchor.touch()
+    monkeypatch.setattr(data_guard, "__file__", str(anchor))
+    fixture_dir = data_guard.live_data_dir()
+    assert fixture_dir == tmp_path / "data"
+    fixture_dir.mkdir()
+    state = fixture_dir / "paper_trader_v4_state.json"
+    state.write_text("{}")
+    assert state.exists()
     assert (data_guard.live_data_dir() / "paper_trader_v4_state.json").exists()
 
 

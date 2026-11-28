@@ -203,10 +203,11 @@ def old_server(tmp_path):
     Served alongside a dashboard.html the test controls, so the pair can be put
     into any combination.
     """
-    src = subprocess.run(
-        ["git", "show", "666cbc28:trading_system/ui/dashboard_server.py"],
-        cwd=str(REPO_ROOT), capture_output=True, text=True, check=True,
-    ).stdout
+    # In-repo fixture rather than `git show <sha>:...`: CI uses a shallow
+    # checkout, so a hard-coded historical SHA made these tests fail there while
+    # passing locally. See tests/fixtures/old_dashboard_server.py.
+    src = (REPO_ROOT / "tests" / "fixtures" / "old_dashboard_server.py").read_text(
+        encoding="utf-8")
     assert "_serve_static" not in src, "fixture must predate the /static route"
 
     srv = tmp_path / "dashboard_server.py"
