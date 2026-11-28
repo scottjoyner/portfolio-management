@@ -28,15 +28,4 @@ _PM_ENV_VARS = [
     "POLYMARKET_PRIVATE_KEY", "POLYMARKET_RELAYER_CREDENTIALS_PATH",
     "POLYMARKET_RELAYER_URL", "POLYMARKET_SIGNATURE_TYPE",
     "RELAYER_API_KEY", "RELAYER_API_KEY_ADDRESS",
-    "ARBITRAGE_LIVE_ENABLED", "ARBITRAGE_MAX_NOTIONAL_USD", "ARBITRAGE_MAX_SLIPPAGE",
-    "ARBITRAGE_MIN_CONFIDENCE", "ARBITRAGE_MIN_EDGE_PCT", "ARBITRAGE_REQUIRE_NET_PROFIT",
 ]
-
-
-@pytest.fixture(autouse=True)
-def _clear_pm_env():
-    saved = {key: os.environ.pop(key) for key in _PM_ENV_VARS if key in os.environ}
-    try:
-        yield
-    finally:
-        os.environ.update(saved)

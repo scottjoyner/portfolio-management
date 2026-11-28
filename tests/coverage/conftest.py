@@ -18,6 +18,21 @@ import types
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+# Guard: capture the real declarative ``Base`` before we stub ``storage`` so that
+# downstream conftests (e2e/integration) can still ``from storage.postgres.models
+# import Base`` during full-suite collection.
+try:
+    from storage.postgres.models import Base as _RealBase
+except Exception:
+    import importlib.util as _ilu
+
+    _base_path = os.path.join(REPO, "storage", "postgres", "models.py")
+    _base_spec = _ilu.spec_from_file_location("_real_storage_postgres_models_guard", _base_path)
+    _base_mod = _ilu.module_from_spec(_base_spec)
+    assert _base_spec.loader is not None
+    _base_spec.loader.exec_module(_base_mod)
+    _RealBase = _base_mod.Base
+
 
 class _Any:
     """Universal placeholder supporting attribute access, calls, comparisons."""
@@ -133,6 +148,7 @@ def _install_stubs() -> None:
     _stub("trading_system.storage.postgres", __path__=["trading_system/storage/postgres"])
 
     models = dict(_MODEL_CLASSES)
+    models["Base"] = _RealBase
     models["AnalystRating"] = _Row
     models["PriceEstimate"] = _Row
     models["SentimentAnalysis"] = _Row
@@ -261,15 +277,20 @@ def _install_stubs() -> None:
     _stub("trading_system.core.runtime.events", EventRecorder=EventRecorder)
     _stub("trading_system.core.runtime", EventRecorder=EventRecorder)
 
-    class RuntimeStatus:
-        def __init__(self, **kw):
-            self._d = kw
-
-        def to_dict(self):
-            return dict(self._d)
-
-    _stub("trading_system.core.runtime.models", RuntimeStatus=RuntimeStatus)
-    _stub("trading_system.core.runtime", RuntimeStatus=RuntimeStatus)
+    # Use the REAL runtime.models module so TradingEvent and AccountSnapshot (as
+    # well as RuntimeStatus) are available to coverage tests; fall back to a
+    # lightweight stub if the real module cannot be imported.
+    _stub_real("trading_system.core.runtime.models")
+    try:
+        import trading_system.core.runtime.models as _rt_models
+    except Exception:
+        _rt_models = None
+    _rt_attrs = {"EventRecorder": EventRecorder}
+    if _rt_models is not None:
+        for _name in ("RuntimeStatus", "TradingEvent", "AccountSnapshot"):
+            if hasattr(_rt_models, _name):
+                _rt_attrs[_name] = getattr(_rt_models, _name)
+    _stub("trading_system.core.runtime", **_rt_attrs)
 
     # evaluation.pricing_models: use the REAL module (it has PriceTargetModel and
     # PriceEstimationEngine); the namespace `evaluation` stub below is removed in

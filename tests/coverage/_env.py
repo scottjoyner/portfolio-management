@@ -152,6 +152,15 @@ def install_stubs() -> None:
     repo = _build_repo_module()
     backtest_models = _build_backtest_models_module()
 
+    # Ensure Base (SQLAlchemy declarative base) is available on the stub
+    # so tests that need Base (e.g., e2e/integration) still work when
+    # stubs are installed.
+    try:
+        from storage.postgres.models import Base as _RealBase
+        models.Base = _RealBase
+    except Exception:
+        pass
+
     # The same stub model/repo objects are exposed under both the top-level
     # ``storage.postgres.*`` names used by research/* and the
     # ``trading_system.storage.postgres.*`` names used by evaluation/*.
@@ -168,6 +177,28 @@ def install_stubs() -> None:
         sys.modules[name] = repo
 
     sys.modules["backtest.models"] = backtest_models
+
+    # Inject root-level 'research' package pointing to trading_system.research
+    # so tests that do `from research import models` work.
+    try:
+        import importlib
+        import types
+        _tsr = importlib.import_module("trading_system.research")
+        _research_pkg = types.ModuleType("research")
+        _research_pkg.__path__ = getattr(_tsr, "__path__", None)
+        _research_pkg.__package__ = "research"
+        sys.modules["research"] = _research_pkg
+        for _mod_name in ("models", "certification", "hypothesis_generator",
+                          "hypothesis_registry", "incubation", "routes", "approval", "lp"):
+            _full = f"trading_system.research.{_mod_name}"
+            try:
+                _m = importlib.import_module(_full)
+                sys.modules[f"research.{_mod_name}"] = _m
+                setattr(_research_pkg, _mod_name, _m)
+            except Exception:
+                pass
+    except Exception:
+        pass
 
     _INSTALLED = True
 
