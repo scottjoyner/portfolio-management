@@ -57,7 +57,19 @@ Job conclusions from `gh api`: `validation`, all four `node-tests`, `postgres-in
 
 ### 3. Full Python Test Inventory: job-level conclusions only
 
-Run [#37404391090](https://github.com/scottjoyner/portfolio-management/actions/runs/37404391090) (2026-10-06, PR branch `fix/status-names-its-tree`): `maintained-python-inventory` and `coverage-python-inventory` shards **0, 1, 2, 6** failed; shards 3, 4, 5, 7 and `canonical-replay-rust` succeeded. Only job conclusions were inspected for this run — step-level root causes were **not** retrieved, so no cause is asserted for these shard failures.
+Run [#37404391090](https://github.com/scottjoyner/portfolio-management/actions/runs/37404391090) (2026-10-06, PR branch `fix/status-names-its-tree`): `maintained-python-inventory` and `coverage-python-inventory` shards **0, 1, 2, 6** failed; shards 3, 4, 5, 7 and `canonical-replay-rust` succeeded.
+
+**2026-11-28 evidence refresh:** job logs were still downloadable (`GET /actions/jobs/<id>/logs` returned HTTP 200 for the five failed jobs), so these causes are observed, not inferred:
+
+| Shard | Observed failure | Root cause |
+|---|---|---|
+| maintained | `test_data_guard.py::test_live_data_dir_points_at_the_repo_data_directory`, `test_documented_controls.py::...agents_md_resolve`, three `test_preflight_dashboard_assets.py` errors, `test_production_health.py::test_health_stays_200_when_trader_blocked` (3 failed, 1078 passed, 24 skipped, 3 errors) | first three already fixed on `agent/portfolio-broad-suite-20261128`; the health assertion no longer reproduces at current HEAD |
+| 0 | `test_market_data_micro.py::TestFeatures::test_ingest_buy_sell` (1 failed, 55 passed) | test asserted the old partitioned `_buys`/`_sells` lists; production now keeps index-aligned buffers |
+| 1 | `test_incubation.py` collection error (no tests collected) | `tests/coverage/apps/__init__.py` made the generated test directory a regular top-level `apps` package under `--import-mode=importlib`, shadowing `apps.paper_exchange` |
+| 2 | `test_optimizer_inbox.py::test_inbox_approved_executed_and_deleted` (1 failed, 1 passed) | approved-inbox fixture lacked a timestamp; the fail-closed expiry gate correctly rejected it |
+| 6 | `test_routes.py` collection error; `test_approval_server.py::test_approve_flow` and `::test_deny_flow` (2 failed, 12 passed) | same `apps` shadowing; approve/deny fixtures lacked timestamps and hit the same expiry gate |
+
+Artifacts (`retention-days: 14`) had expired by the refresh date; the job logs (90-day retention) were sufficient.
 
 ## Likely causes (tied to the evidence above)
 

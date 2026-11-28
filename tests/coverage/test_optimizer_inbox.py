@@ -2,6 +2,7 @@ import os
 import tempfile
 import json
 
+import approval_server
 import portfolio_optimizer as po
 
 
@@ -26,7 +27,12 @@ def test_inbox_approved_executed_and_deleted():
     tmp = tempfile.mkdtemp()
     pf = os.path.join(tmp, "pending_approvals.json")
     inbox = os.path.join(tmp, "approvals_inbox")
-    _write_inbox(inbox, "app1", {"status": "approved", "side": "BUY", "currency": "BTC", "size_usd": 25})
+    # The execution gate fails closed on unreadable/missing timestamps; a
+    # freshly stamped approval is the fixture equivalent of a live approve link.
+    approved = approval_server.stamp_approval_timestamps(
+        {"status": "approved", "side": "BUY", "currency": "BTC", "size_usd": 25}
+    )
+    _write_inbox(inbox, "app1", approved)
     _write_inbox(inbox, "pend1", {"status": "pending", "side": "BUY", "currency": "ETH", "size_usd": 10})
     _write_inbox(inbox, "deny1", {"status": "denied", "side": "SELL", "currency": "SOL", "size_usd": 5})
 
@@ -40,6 +46,20 @@ def test_inbox_approved_executed_and_deleted():
     assert "app1.json" not in remaining
     assert "deny1.json" not in remaining
     assert "pend1.json" in remaining
+
+
+def test_inbox_expired_approval_is_not_executed():
+    tmp = tempfile.mkdtemp()
+    pf = os.path.join(tmp, "pending_approvals.json")
+    inbox = os.path.join(tmp, "approvals_inbox")
+    _write_inbox(inbox, "old1", {
+        "status": "approved", "side": "BUY", "currency": "BTC", "size_usd": 25,
+        "created_at": 0, "expiry_ts": 1,
+    })
+    fake = _FakeOptimizer(pf)
+    po.PortfolioOptimizer._check_inbox_approvals(fake)
+    assert fake.executed == []
+    assert "old1.json" not in os.listdir(inbox)
 
 
 def test_inbox_missing_dir_is_noop():

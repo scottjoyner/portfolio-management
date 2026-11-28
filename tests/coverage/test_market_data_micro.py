@@ -371,8 +371,11 @@ class TestFeatures(unittest.TestCase):
         fc = FeatureComputer("BTC-USD")
         fc.ingest_trade(100.0, 1.0, "buy")
         fc.ingest_trade(101.0, 2.0, "sell")
-        self.assertEqual(fc._buys, [1.0])
-        self.assertEqual(fc._sells, [2.0])
+        # The buffers are index-aligned with _prices: a trade contributes its
+        # size to one side and 0.0 to the other, so compute() reads the same
+        # 100-trade window for volume, buy ratio and imbalance.
+        self.assertEqual(fc._buys, [1.0, 0.0])
+        self.assertEqual(fc._sells, [0.0, 2.0])
 
     def test_compute_with_bid_ask(self):
         fc = FeatureComputer("BTC-USD")

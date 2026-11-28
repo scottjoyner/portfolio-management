@@ -61,8 +61,12 @@ def test_root_page(server):
 def test_approve_flow(server):
     port, pf = server
     token = "tok-approve-1"
-    data = {token: {"type": "rebalance", "side": "BUY", "currency": "BTC-USD",
-                    "size_usd": 1000, "reason": "good", "bracket": False}}
+    # Approve/deny links fail closed on an unreadable or missing timestamp;
+    # stamp the fixture record so it represents a freshly issued approval.
+    data = {token: ap.stamp_approval_timestamps(
+        {"type": "rebalance", "side": "BUY", "currency": "BTC-USD",
+         "size_usd": 1000, "reason": "good", "bracket": False}
+    )}
     with open(pf) as f:
         existing = json.load(f)
     existing.update(data)
@@ -87,9 +91,11 @@ def test_approve_invalid_token(server):
 def test_deny_flow(server):
     port, pf = server
     token = "tok-deny-1"
-    data = {token: {"type": "rebalance", "side": "SELL", "currency": "ETH-USD",
-                    "size_usd": 500, "reason": "bad", "bracket": True,
-                    "stop_price": 100.0, "target_price": 200.0}}
+    data = {token: ap.stamp_approval_timestamps(
+        {"type": "rebalance", "side": "SELL", "currency": "ETH-USD",
+         "size_usd": 500, "reason": "bad", "bracket": True,
+         "stop_price": 100.0, "target_price": 200.0}
+    )}
     with open(pf) as f:
         existing = json.load(f)
     existing.update(data)
@@ -103,6 +109,24 @@ def test_deny_flow(server):
     assert saved[token]["status"] == "denied"
     # bracket detail html rendered
     assert "100.00" in body and "200.00" in body
+
+
+def test_expired_approval_link_is_rejected(server):
+    port, pf = server
+    token = "tok-expired-1"
+    data = {token: {"type": "rebalance", "side": "BUY", "currency": "BTC-USD",
+                    "size_usd": 1000, "reason": "stale", "bracket": False,
+                    "created_at": 0, "expiry_ts": 1}}
+    with open(pf) as f:
+        existing = json.load(f)
+    existing.update(data)
+    with open(pf, "w") as f:
+        json.dump(existing, f)
+    status, body = _get(port, f"/approve/{token}")
+    assert status == 404
+    assert "invalid or expired" in body
+    with open(pf) as f:
+        assert json.load(f)[token].get("status") != "approved"
 
 
 def test_deny_invalid_token(server):
