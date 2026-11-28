@@ -19,6 +19,10 @@ jobs:
       TEST_DATABASE_URL: postgresql://postgres:testpass@127.0.0.1:54433/trading_int
     steps:
     - uses: actions/checkout@v4
+      with:
+        # tests/test_preflight_dashboard_assets.py reads a known historical
+        # commit with `git show`; depth-1 checkouts cannot resolve that object.
+        fetch-depth: 0
     - name: Set up Python
       uses: actions/setup-python@v5
       with:

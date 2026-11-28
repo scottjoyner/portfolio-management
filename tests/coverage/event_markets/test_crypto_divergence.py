@@ -357,7 +357,9 @@ class TestDetector(TestCase):
 
     def test_analyze_underpricing(self):
         d = CryptoPriceDivergenceDetector(coinbase_prices={"BTC-USD": 85000.0})
-        m = mk_market("Will BTC reach $100k by Dec 2026?", mid=0.1)
+        # No dated expiry: the detector's fixed 0.5-year fallback keeps this
+        # assertion stable instead of drifting as "Dec 2026" approaches.
+        m = mk_market("Will BTC reach $100k?", mid=0.1, end_date="")
         r = d.analyze(m)
         self.assertIsNotNone(r)
         self.assertEqual(r.signal, "PM_UNDERPRICING_YES")

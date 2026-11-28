@@ -81,6 +81,12 @@ class TestEveryNamedScriptExists(unittest.TestCase):
             if "/" not in rel:
                 # Bare filenames can legitimately live in several places.
                 continue
+            if rel.startswith("/"):
+                # Absolute paths name files on the deployed host (for example
+                # /etc/systemd/system/portfolio-trader.service), not files in
+                # this checkout. Checking them against REPO_ROOT always fails
+                # on a clean CI runner and says nothing about the docs.
+                continue
             if not any((REPO_ROOT / base / rel).exists() for base in bases):
                 missing.append(rel)
         self.assertEqual(
