@@ -3,6 +3,7 @@
 import json
 import os
 import sys
+from datetime import datetime, timezone
 import threading
 import urllib.error
 import urllib.request
@@ -62,7 +63,8 @@ def test_approve_flow(server):
     port, pf = server
     token = "tok-approve-1"
     data = {token: {"type": "rebalance", "side": "BUY", "currency": "BTC-USD",
-                    "size_usd": 1000, "reason": "good", "bracket": False}}
+                    "size_usd": 1000, "reason": "good", "bracket": False,
+                    "created_at": datetime.now(timezone.utc).isoformat()}}
     with open(pf) as f:
         existing = json.load(f)
     existing.update(data)
@@ -89,7 +91,8 @@ def test_deny_flow(server):
     token = "tok-deny-1"
     data = {token: {"type": "rebalance", "side": "SELL", "currency": "ETH-USD",
                     "size_usd": 500, "reason": "bad", "bracket": True,
-                    "stop_price": 100.0, "target_price": 200.0}}
+                    "stop_price": 100.0, "target_price": 200.0,
+                    "created_at": datetime.now(timezone.utc).isoformat()}}
     with open(pf) as f:
         existing = json.load(f)
     existing.update(data)
