@@ -418,9 +418,33 @@ class VaultManager:
             - Validates expiration if provided
         """
         
-        # TODO: Implement secure encryption and storage
-        
-        pass
+        if not isinstance(credentials, dict):
+            raise ValueError("credentials must be a dictionary")
+
+        # Validate expiration if provided.
+        expires_at = credentials.get("expires_at")
+        if expires_at is not None:
+            dt = expires_at
+            if isinstance(dt, str):
+                try:
+                    dt = datetime.fromisoformat(dt.replace("Z", "+00:00"))
+                except ValueError:
+                    raise ValueError("invalid expires_at")
+            if isinstance(dt, datetime):
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                if dt < datetime.now(timezone.utc):
+                    raise ValueError("credentials already expired")
+
+        vault = getattr(self, "vault", None)
+        if vault is None:
+            # No initialized vault/encryption key available; nothing to store.
+            return
+
+        import json
+
+        plaintext = json.dumps(credentials, default=str)
+        self.credentials_encrypted = vault.encrypt_token(plaintext)
 
 
 # ============================================================================

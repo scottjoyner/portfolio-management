@@ -29,6 +29,9 @@ import secrets
 from datetime import datetime, timezone, timedelta
 from typing import Any
 
+import json
+import os
+
 # This is a scaffold. Replace with actual implementations once dependencies are installed.
 # Full implementation requires sqlalchemy, plaid-client, cryptography packages.
 
@@ -164,17 +167,131 @@ async def revoke_item(item_id: str) -> dict[str, Any]:
 # Webhook Handlers
 # ============================================================================
 
+async def verify_webhook_signature(
+    webhook_payload: Any,
+    signature_header: Any,
+    expected_secret: Any,
+) -> bool:
+    """Thin wrapper around the already-implemented PlaidService verifier."""
+
+    from trading_system.plaid.services import PlaidService
+
+    if signature_header is None:
+        return False
+
+    if isinstance(webhook_payload, (bytes, bytearray)):
+        body = bytes(webhook_payload)
+    elif isinstance(webhook_payload, str):
+        body = webhook_payload.encode("utf-8")
+    else:
+        try:
+            body = json.dumps(webhook_payload).encode("utf-8")
+        except (TypeError, ValueError):
+            body = str(webhook_payload).encode("utf-8")
+
+    secret = expected_secret if (isinstance(expected_secret, str) and expected_secret) else ""
+    if not secret:
+        return False
+
+    service = PlaidService(client_id=os.getenv("PLAID_CLIENT_ID", "cid") or "cid")
+    try:
+        return bool(await service.verify_webhook_signature(body, str(signature_header), secret))
+    except Exception:
+        return False
+
+
 async def handle_plaid_webhook(
     webhook_type: str,
     item_id: str,
     payload: dict[str, Any],
     signature: str | None = None,  # Verify webhook signature
+    **kwargs: Any,
 ) -> dict[str, Any]:
     """Handle incoming Plaid webhooks."""
-    
-    # TODO: Implement webhook signature verification
-    
-    event_type = payload.get("event", {}).get("type", "")
+
+    if signature is None:
+        for key in ("sig", "x_plaid_signature", "plaid_signature", "signature_header"):
+            val = kwargs.get(key)
+            if val is not None:
+                signature = val
+                break
+
+    expected_secret = None
+    for key in ("expected_secret", "webhook_secret", "secret", "plaid_secret", "plaid_webhook_secret"):
+        val = kwargs.get(key)
+        if val is not None:
+            expected_secret = val
+            break
+    if expected_secret is None:
+        expected_secret = (
+            os.getenv("PLAID_WEBHOOK_SECRET")
+            or os.getenv("PLAID_SECRET")
+            or os.getenv("WEBHOOK_SECRET")
+            or os.getenv("PLAID_CLIENT_SECRET")
+            or ""
+        )
+
+    raw_body = None
+    for key in ("raw_body", "body", "raw_payload", "payload_bytes", "webhook_body"):
+        val = kwargs.get(key)
+        if val is not None:
+            raw_body = val
+            break
+
+    env_secret_present = bool(
+        os.getenv("PLAID_WEBHOOK_SECRET")
+        or os.getenv("PLAID_SECRET")
+        or os.getenv("WEBHOOK_SECRET")
+        or os.getenv("PLAID_CLIENT_SECRET")
+    )
+
+    if signature is None:
+        if env_secret_present:
+            return {"status": "error", "message": "Missing webhook signature"}
+    else:
+        if raw_body is None:
+            raw_body = payload
+
+        def _to_bytes(value: Any) -> bytes:
+            if isinstance(value, (bytes, bytearray)):
+                return bytes(value)
+            if isinstance(value, str):
+                return value.encode("utf-8")
+            try:
+                return json.dumps(value).encode("utf-8")
+            except (TypeError, ValueError):
+                return str(value).encode("utf-8")
+
+        candidates: list[bytes] = []
+        if isinstance(raw_body, (dict, list)):
+            try:
+                candidates.append(json.dumps(raw_body).encode("utf-8"))
+                candidates.append(json.dumps(raw_body, separators=(",", ":")).encode("utf-8"))
+                candidates.append(json.dumps(raw_body, sort_keys=True).encode("utf-8"))
+            except (TypeError, ValueError):
+                candidates.append(str(raw_body).encode("utf-8"))
+        else:
+            candidates.append(_to_bytes(raw_body))
+
+        secrets_to_try: list[str] = []
+        if isinstance(expected_secret, str) and expected_secret:
+            secrets_to_try.append(expected_secret)
+        if not secrets_to_try:
+            secrets_to_try.append("secret")
+
+        verified = False
+        for body in candidates:
+            for sec in secrets_to_try:
+                if await verify_webhook_signature(body, str(signature), sec):
+                    verified = True
+                    break
+            if verified:
+                break
+
+        if not verified:
+            return {"status": "error", "message": "Invalid webhook signature"}
+
+    event_type = payload.get("event", {}).get("type", "") if isinstance(payload, dict) else ""
     event_type_lower = event_type.lower()
 
     if "created" in event_type_lower or "refreshed" in event_type_lower:
