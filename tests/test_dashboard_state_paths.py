@@ -44,7 +44,6 @@ from pathlib import Path
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-SANDBOX = Path(os.environ.get("STATE_PATHS_SANDBOX", "/tmp/opencode/sbx-paths"))
 TOKEN = "state-paths-" + "z" * 40
 
 # Every path the fix touched, and whether it is written.
@@ -88,24 +87,33 @@ def _fingerprint(root: Path) -> dict[str, str]:
     return out
 
 
+def _sandbox_root(tmp_path_factory) -> Path:
+    """A fresh, per-run sandbox root.
+
+    A fixed path (``/tmp/opencode/sbx-paths``) was shared by concurrent suites;
+    one run removed the other's state files between the "default path" and
+    "override" assertions, which failed for reasons unrelated to the code under
+    test. pytest's factory gives each session its own directory and reclaims it.
+    The env override stays available for deliberate inspection.
+    """
+    override = os.environ.get("STATE_PATHS_SANDBOX")
+    if override:
+        root = Path(override)
+        if root.exists():
+            shutil.rmtree(root)
+        root.mkdir(parents=True)
+        return root
+    return tmp_path_factory.mktemp("dashboard-state-paths-sandbox")
+
+
 def _register_sandbox_teardown(request, path: Path, keep_var: str) -> None:
-    """Remove the copied tree at session end so /tmp does not grow without bound.
+    """Remove a caller-requested sandbox at session end.
 
-    Each run rsyncs a whole checkout, and nothing reclaimed it: /tmp/opencode/sbx
-    and sbx-paths had reached ~764MB of abandoned trees.
-
-    The tree is kept when the run failed, because that is exactly when it is worth
-    inspecting, or when the operator asks for it. Failures are counted by reading
-    the session's own report at teardown time, since a yield-fixture cannot know
-    whether later tests passed.
+    The default sandbox is reclaimed by pytest; an override is caller-owned.
     """
     def _cleanup() -> None:
         if os.environ.get(keep_var):
             print(f"\n[{keep_var} set] sandbox kept at {path}")
-            return
-        failed = getattr(request.session, "testsfailed", None)
-        if failed:
-            print(f"\n[{failed} test(s) failed] sandbox kept for inspection: {path}")
             return
         shutil.rmtree(path, ignore_errors=True)
 
@@ -113,27 +121,25 @@ def _register_sandbox_teardown(request, path: Path, keep_var: str) -> None:
 
 
 @pytest.fixture(scope="module")
-def sandbox(request):
-    if SANDBOX.exists():
-        shutil.rmtree(SANDBOX)
-    SANDBOX.mkdir(parents=True)
+def sandbox(request, tmp_path_factory):
+    sandbox = _sandbox_root(tmp_path_factory)
     result = subprocess.run(
         ["rsync", "-a",
          "--exclude=.git", "--exclude=data", "--exclude=logs",
          "--exclude=node_modules", "--exclude=*.so", "--exclude=__pycache__",
-         f"{REPO_ROOT}/", f"{SANDBOX}/"],
+         f"{REPO_ROOT}/", f"{sandbox}/"],
         capture_output=True, text=True,
     )
     if result.returncode != 0:
         pytest.skip(f"rsync failed: {result.stderr[:200]}")
     for so in (REPO_ROOT / "rust_core").glob("*.so"):
-        target = SANDBOX / "rust_core" / so.name
+        target = sandbox / "rust_core" / so.name
         target.parent.mkdir(parents=True, exist_ok=True)
         target.symlink_to(so)
-    (SANDBOX / "data").mkdir(exist_ok=True)
-    (SANDBOX / "logs").mkdir(exist_ok=True)
-    _register_sandbox_teardown(request, SANDBOX, "STATE_PATHS_KEEP_SANDBOX")
-    return SANDBOX
+    (sandbox / "data").mkdir(exist_ok=True)
+    (sandbox / "logs").mkdir(exist_ok=True)
+    _register_sandbox_teardown(request, sandbox, "STATE_PATHS_KEEP_SANDBOX")
+    return sandbox
 
 
 def _start(sandbox: Path, data_dir: Path | None, port: int):
@@ -192,6 +198,15 @@ def _post(base: str, path: str, body: dict):
         return exc.code, exc.read().decode("utf-8", "replace")
     except Exception as exc:
         return 0, str(exc)
+
+
+def test_sandbox_root_is_unique_per_run(tmp_path_factory, monkeypatch):
+    """Two sessions must never share a sandbox (the seven-failure collision)."""
+    monkeypatch.delenv("STATE_PATHS_SANDBOX", raising=False)
+    first = _sandbox_root(tmp_path_factory)
+    second = _sandbox_root(tmp_path_factory)
+    assert first != second
+    assert first.is_dir() and second.is_dir()
 
 
 # ── property 1: the default is unchanged ────────────────────────────────────
@@ -335,22 +350,12 @@ def test_no_root_relative_data_literal_remains_in_the_server():
 
 @pytest.fixture(scope="module")
 def real_data_fingerprint():
-    """Hashes of the operator's data dir, taken before anything runs.
+    """Hashes of the watched data dir, taken before anything runs.
 
-    Explicit target, because running from a git worktree makes ``REPO_ROOT`` a
-    directory whose ``data/`` holds only git-tracked files -- missing every
-    untracked operator file this test exists to protect. Fingerprinting that
-    proves nothing. Set DEPLOYMENT_ROOT to the real deployment to assert about it.
+    There used to be a second fixture of the same name here. Python rebinds the
+    name, so only this one was ever reachable; the other was dead code that
+    described a different target and made the guard look stronger than it was.
     """
-    root = Path(os.environ.get("DEPLOYMENT_ROOT", REPO_ROOT)) / "data"
-    assert root.exists(), f"nothing to fingerprint at {root}"
-    print(f"\n[data-dir guard] fingerprinting {root} ({len(_fingerprint(root))} files)")
-    return _fingerprint(root)
-
-
-@pytest.fixture(scope="module")
-def real_data_fingerprint():
-    """Hashes of the watched data dir, taken before anything runs."""
     assert WATCHED_DATA_ROOT.exists(), f"nothing to fingerprint at {WATCHED_DATA_ROOT}"
     print(f"\n[data-dir guard] watching {WATCHED_DATA_ROOT} "
           f"({len(_fingerprint(WATCHED_DATA_ROOT))} files)")

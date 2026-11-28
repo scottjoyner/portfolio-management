@@ -21,12 +21,17 @@ run the system does not work.
 from __future__ import annotations
 
 import ast
+import atexit
+import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+from coinbase.src import trader_host_guard
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SUPERVISOR = REPO_ROOT / "run_production.py"
@@ -80,7 +85,52 @@ def supervised_children() -> dict[str, dict]:
     return children
 
 
-def _clean_env() -> dict:
+def _scratch_dir(prefix: str, *, directory: str | Path | None = None) -> Path:
+    """A disposable directory, removed when the test process exits."""
+    path = Path(tempfile.mkdtemp(prefix=prefix, dir=directory))
+    atexit.register(shutil.rmtree, path, ignore_errors=True)
+    return path
+
+
+def _is_guard_compatible_directory(path: Path) -> bool:
+    """Does the trader's own guard accept a lock file in this directory?
+
+    ``trader_host_guard`` deliberately refuses mounts that are not local ext4.
+    ``tempfile`` usually lands on tmpfs in containers and on developer machines
+    with an encrypted or overlay home, so a scratch lock path is not enough to
+    make the ``--help`` probe hermetic: the guard fails closed *before* argparse
+    runs. Ask the production predicate itself instead of guessing from
+    ``stat -f`` or from the OS name.
+    """
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return False
+    try:
+        return trader_host_guard._is_local_ext4(fd)
+    finally:
+        os.close(fd)
+
+
+def _writer_lock_scratch() -> Path | None:
+    """A disposable directory whose filesystem passes the writer-lock guard.
+
+    CI checkouts are ext4, so the first (``tempfile``) candidate is normally
+    chosen and behaviour is unchanged. On hosts where ``/tmp`` is tmpfs the
+    checkout is used instead; it is a scratch *subdirectory* of the checkout,
+    removed at exit, and never a path the trader or an operator would use.
+    Returns ``None`` only if no candidate qualifies, so the caller can skip
+    just the filesystem-specific assertion with an explicit reason.
+    """
+    for directory in (None, REPO_ROOT):
+        candidate = _scratch_dir("supervisor-contract-lock-", directory=directory)
+        if _is_guard_compatible_directory(candidate):
+            return candidate
+    return None
+
+
+def _clean_env() -> tuple[dict, Path | None]:
     """An environment resembling the systemd unit's, not the operator's shell.
 
     The unit sets only HOME and PATH, so nothing an operator exported in their
@@ -97,17 +147,22 @@ def _clean_env() -> dict:
       before argparse runs, so ``--help`` fails with
       ``HostGuardError: another trader process already holds writer lock`` any
       time a trader is actually running. That is correct production behaviour
-      and a broken test, not a broken entry point.
+      and a broken test, not a broken entry point. The lock file must also be
+      on a local ext4 mount for the guard to engage, so it is placed in a
+      scratch directory validated by the guard's own predicate (``None`` when
+      the host offers no such filesystem).
 
     These are test-only overrides and are deliberately not described as unit
     variables; the docstring above still describes the real unit.
     """
     env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": os.environ.get("HOME", "/tmp")}
     env["PYTHONPATH"] = f"{REPO_ROOT}{os.pathsep}{REPO_ROOT / 'trading_system'}"
-    scratch = Path(tempfile.mkdtemp(prefix="supervisor-contract-"))
+    scratch = _scratch_dir("supervisor-contract-")
     env["TRADING_DATA_DIR"] = str(scratch / "data")
-    env["TRADER_LOCK_PATH"] = str(scratch / "trader-v4.lock")
-    return env
+    lock_dir = _writer_lock_scratch()
+    lock_path = (lock_dir / "trader-v4.lock") if lock_dir is not None else None
+    env["TRADER_LOCK_PATH"] = str(lock_path) if lock_path is not None else ""
+    return env, lock_path
 
 
 class TestSupervisedChildrenAreReal(unittest.TestCase):
@@ -131,16 +186,35 @@ class TestArgparseConfigurationIsSound(unittest.TestCase):
     def test_help_works_for_every_operator_entry_point(self):
         for script in OPERATOR_ENTRY_POINTS:
             with self.subTest(script=script):
+                env, lock_path = _clean_env()
+                if script == "coinbase/src/run_trader_v4.py" and lock_path is None:
+                    self.skipTest(
+                        "no local ext4 mount is available for the trader writer lock; "
+                        "the guard correctly fails closed before argparse, so --help "
+                        "cannot be probed on this filesystem"
+                    )
                 result = subprocess.run(
                     [sys.executable, str(REPO_ROOT / script), "--help"],
                     capture_output=True, text=True, timeout=MIN_HELP_TIMEOUT_S,
-                    cwd=REPO_ROOT, env=_clean_env(),
+                    cwd=REPO_ROOT, env=env,
                 )
                 self.assertEqual(
                     result.returncode, 0,
                     f"{script} --help failed: {result.stderr.strip()[-500:]}",
                 )
                 self.assertTrue(result.stdout.strip(), f"{script} --help printed nothing")
+
+                if script == "coinbase/src/run_trader_v4.py" and lock_path is not None:
+                    # The trader takes its single-writer lock *before* argparse.
+                    # A passing --help therefore also proves the guard ran and
+                    # recorded its owner; a bypassed guard would leave no file.
+                    self.assertTrue(
+                        lock_path.is_file(),
+                        f"{script} --help did not take the writer lock at {lock_path}",
+                    )
+                    record = json.loads(lock_path.read_text(encoding="utf-8"))
+                    self.assertIsInstance(record.get("pid"), int)
+                    self.assertGreater(record["pid"], 0)
 
     def test_no_help_string_contains_a_bare_percent(self):
         """Catches the bug statically, so it cannot reappear unnoticed."""
@@ -181,7 +255,6 @@ class TestSupervisedStartupPreconditions(unittest.TestCase):
         Asserted on the resolution helper rather than by binding a port, so it is
         deterministic and does not need a free port in CI.
         """
-        script = str(REPO_ROOT / "trading_system" / "ui" / "dashboard_server.py")
         code = (
             "import sys; sys.path[:0]=[%r,%r];"
             "import trading_system.ui.dashboard_server as ds;"
@@ -194,7 +267,7 @@ class TestSupervisedStartupPreconditions(unittest.TestCase):
         result = subprocess.run(
             [sys.executable, "-c", code],
             capture_output=True, text=True, timeout=MIN_HELP_TIMEOUT_S,
-            cwd=REPO_ROOT, env=_clean_env(),
+            cwd=REPO_ROOT, env=_clean_env()[0],
         )
         self.assertEqual(result.returncode, 0, result.stderr.strip()[-500:])
         self.assertIn("ok", result.stdout)

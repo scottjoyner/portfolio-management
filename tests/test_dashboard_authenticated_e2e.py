@@ -48,7 +48,6 @@ from pathlib import Path
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-SANDBOX = Path(os.environ.get("AUTH_E2E_SANDBOX", "/tmp/opencode/sbx"))
 TOKEN = "auth-e2e-" + "k" * 40
 
 # Copied so the sandbox has the code but none of the operator's state.
@@ -90,7 +89,27 @@ def _fingerprint(root: Path) -> dict[str, str]:
 
 # ── sandbox construction ───────────────────────────────────────────────────
 
-def _refuse_if_sandbox_shares_the_deployment() -> None:
+def _sandbox_root(tmp_path_factory) -> Path:
+    """A fresh, per-run sandbox root.
+
+    A fixed path (``/tmp/opencode/sbx``) made concurrent suites, or two pytest
+    invocations back to back, share one tree: one run deleted the other's kill
+    switch / bracket / approval files mid-test, which looked like seven
+    unrelated dashboard-e2e failures. ``tmp_path_factory`` gives every session
+    its own numbered directory and cleans it up automatically. The environment
+    override remains for deliberate post-mortem inspection.
+    """
+    override = os.environ.get("AUTH_E2E_SANDBOX")
+    if override:
+        root = Path(override)
+        if root.exists():
+            shutil.rmtree(root)
+        root.mkdir(parents=True)
+        return root
+    return tmp_path_factory.mktemp("auth-e2e-sandbox")
+
+
+def _refuse_if_sandbox_shares_the_deployment(sandbox: Path) -> None:
     """Hard stop: the sandbox must never share the deployment's data directory.
 
     Added after this suite was deliberately mis-pointed at the deployment to prove
@@ -106,8 +125,8 @@ def _refuse_if_sandbox_shares_the_deployment() -> None:
     """
     watched = WATCHED_DATA_ROOT.resolve()
     candidates = {
-        "sandbox root": SANDBOX.resolve(),
-        "sandbox data dir": (SANDBOX / "data").resolve(),
+        "sandbox root": sandbox.resolve(),
+        "sandbox data dir": (sandbox / "data").resolve(),
     }
     for label, path in candidates.items():
         if path == watched:
@@ -121,54 +140,48 @@ def _refuse_if_sandbox_shares_the_deployment() -> None:
                 f"refusing to run: the {label} {path} sits inside the watched "
                 f"data dir {watched}."
             )
-    if SANDBOX.resolve() == REPO_ROOT.resolve():
+    if sandbox.resolve() == REPO_ROOT.resolve():
         raise AssertionError(
             "refusing to run: the sandbox would be the deployment checkout itself"
         )
 
 
 def _register_sandbox_teardown(request, path: Path, keep_var: str) -> None:
-    """Remove the copied tree at session end so /tmp does not grow without bound.
+    """Remove an explicitly requested sandbox at session end.
 
-    Each run rsyncs a whole checkout, and nothing reclaimed it: /tmp/opencode/sbx
-    and sbx-paths had reached ~764MB of abandoned trees.
-
-    The tree is kept when the run failed, because that is exactly when it is worth
-    inspecting, or when the operator asks for it. Failures are counted by reading
-    the session's own report at teardown time, since a yield-fixture cannot know
-    whether later tests passed.
+    The default sandbox comes from ``tmp_path_factory`` and is reclaimed by
+    pytest. An override is caller-owned, so clean it here unless the caller
+    asked to keep it for inspection.
     """
     def _cleanup() -> None:
         if os.environ.get(keep_var):
             print(f"\n[{keep_var} set] sandbox kept at {path}")
-            return
-        failed = getattr(request.session, "testsfailed", None)
-        if failed:
-            print(f"\n[{failed} test(s) failed] sandbox kept for inspection: {path}")
             return
         shutil.rmtree(path, ignore_errors=True)
 
     request.addfinalizer(_cleanup)
 
 @pytest.fixture(scope="session")
-def sandbox(request):
+def sandbox(request, tmp_path_factory):
     """A copy of the tree whose ROOT is not the operator's checkout.
 
     ROOT is derived from the server script's own resolved path, so pointing
     TRADING_DATA_DIR at a scratch directory is not enough -- three of the
     endpoints below ignore it. Copying the tree is the only thing that moves
     ROOT, and therefore the only thing that reliably contains them.
+
+    The copy is per-session: a shared fixed path let one run clear another
+    run's kill switch / brackets / approvals and produced seven spurious
+    dashboard-e2e failures.
     """
-    _refuse_if_sandbox_shares_the_deployment()
-    if SANDBOX.exists():
-        shutil.rmtree(SANDBOX)
-    SANDBOX.mkdir(parents=True)
+    sandbox = _sandbox_root(tmp_path_factory)
+    _refuse_if_sandbox_shares_the_deployment(sandbox)
 
     result = subprocess.run(
         ["rsync", "-a",
          *[f"--exclude={e}" for e in COPY_EXCLUDES],
          "--exclude=*.so",
-         f"{REPO_ROOT}/", f"{SANDBOX}/"],
+         f"{REPO_ROOT}/", f"{sandbox}/"],
         capture_output=True, text=True,
     )
     if result.returncode != 0:
@@ -176,22 +189,22 @@ def sandbox(request):
 
     # The compiled extension is excluded above; link it rather than rebuilding.
     for so in (REPO_ROOT / "rust_core").glob("*.so"):
-        target = SANDBOX / "rust_core" / so.name
+        target = sandbox / "rust_core" / so.name
         target.parent.mkdir(parents=True, exist_ok=True)
         try:
             target.symlink_to(so)
         except OSError:
             pass
 
-    (SANDBOX / "data").mkdir(exist_ok=True)
-    (SANDBOX / "logs").mkdir(exist_ok=True)
+    (sandbox / "data").mkdir(exist_ok=True)
+    (sandbox / "logs").mkdir(exist_ok=True)
 
-    server = SANDBOX / "trading_system" / "ui" / "dashboard_server.py"
+    server = sandbox / "trading_system" / "ui" / "dashboard_server.py"
     assert server.exists(), "sandbox is missing the dashboard server"
     # The whole point: ROOT must not be the operator's checkout.
-    assert server.resolve().parents[2] == SANDBOX, "sandbox ROOT resolved to the real repo"
-    _register_sandbox_teardown(request, SANDBOX, "AUTH_E2E_KEEP_SANDBOX")
-    return SANDBOX
+    assert server.resolve().parents[2] == sandbox, "sandbox ROOT resolved to the real repo"
+    _register_sandbox_teardown(request, sandbox, "AUTH_E2E_KEEP_SANDBOX")
+    return sandbox
 
 
 class Api:
@@ -282,6 +295,15 @@ def anon(live):
 @pytest.fixture
 def authed(live):
     return Api(live["base"], TOKEN)
+
+
+def test_sandbox_root_is_unique_per_run(tmp_path_factory, monkeypatch):
+    """Two sessions must never share a sandbox (the seven-failure collision)."""
+    monkeypatch.delenv("AUTH_E2E_SANDBOX", raising=False)
+    first = _sandbox_root(tmp_path_factory)
+    second = _sandbox_root(tmp_path_factory)
+    assert first != second
+    assert first.is_dir() and second.is_dir()
 
 
 # ── the auth boundary, for real ────────────────────────────────────────────
