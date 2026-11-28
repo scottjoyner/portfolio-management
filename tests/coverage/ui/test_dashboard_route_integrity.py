@@ -1,14 +1,16 @@
-"""Static integrity check for the dashboard GET route table.
+"""Static integrity check for the dashboard route handlers.
 
 Regression guard for the class of bug that left ``api_pnl_attribution()``
 referenced by a route lambda after the function was removed: a lambda can be
 syntactically valid yet raise ``NameError`` only when that route is requested.
+The same failure mode applies to the callables invoked by the ``elif`` branches
+of ``do_GET`` and every branch of ``do_POST``.
 
 The check parses ``dashboard_server.py`` with :mod:`ast` and never imports or
 starts the server, opens a socket, or loads a model.  Every callable referenced
-by a route-table value must be bound at module level (definition, assignment,
-or import), be a builtin, or be one of the documented ``globals()`` aliases
-created at import time.
+by a route-table value or a request branch must be bound at module level
+(definition, assignment, or import), be a builtin, or be one of the documented
+``globals()`` aliases created at import time.
 """
 
 import ast
@@ -63,13 +65,17 @@ def source_of_dashboard_server():
     return Path(spec.origin).read_text(encoding="utf-8")
 
 
-def find_do_get(tree):
+def find_method(tree, method_name):
     for node in ast.walk(tree):
         if isinstance(node, ast.ClassDef) and node.name == "DashboardHandler":
             for child in node.body:
-                if isinstance(child, ast.FunctionDef) and child.name == "do_GET":
+                if isinstance(child, ast.FunctionDef) and child.name == method_name:
                     return child
-    raise AssertionError("DashboardHandler.do_GET not found in source")
+    raise AssertionError(f"DashboardHandler.{method_name} not found in source")
+
+
+def find_do_get(tree):
+    return find_method(tree, "do_GET")
 
 
 def find_route_table(do_get):
@@ -118,6 +124,70 @@ def called_names(value):
             if args.kwarg:
                 local.add(args.kwarg.arg)
     return names - local
+
+
+# The GET ``elif`` chain and the POST dispatch have no route table to inspect:
+# their handlers are called directly from the method body.  This fixture proves
+# the branch checker sees both methods and is not passing vacuously.
+SYNTHETIC_BRANCH_SOURCE = '''
+import json
+
+
+def api_universe():
+    return {}
+
+
+def api_order_submit(payload):
+    return {"ok": True}
+
+
+class DashboardHandler:
+    def do_GET(self):
+        path = "/evaluations/price/BTC-USD"
+        if path.startswith("/evaluations/price/"):
+            api_price_estimates("BTC-USD")
+        elif path == "/market/universe":
+            return json.dumps(api_universe())
+        else:
+            return self._json_response(json.dumps({"error": "not found"}))
+
+    def do_POST(self):
+        path = "/orders/submit"
+        if path == "/orders/submit":
+            api_missing_order_handler({})
+        elif path == "/kill-switch":
+            api_order_submit({})
+'''
+
+
+def local_names(method):
+    """Parameters and assignment targets bound inside a request method."""
+    names = {node.arg for node in ast.walk(method) if isinstance(node, ast.arg)}
+    names.update(
+        node.id
+        for node in ast.walk(method)
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)
+    )
+    return names
+
+
+def called_names_in_method(method):
+    """Callable names invoked by a request method, excluding local bindings.
+
+    Attribute calls (``self._json_response(...)``) are methods on an object,
+    not module-level handlers, so only ``Name`` call targets are collected.
+    Names bound locally in the method (parameters, loop/with variables, lambda
+    arguments) are excluded because they resolve at runtime without a module
+    binding.
+    """
+    local = local_names(method)
+    return {
+        node.func.id
+        for node in ast.walk(method)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id not in local
+    }
 
 
 class ModuleBindings(ast.NodeVisitor):
@@ -279,6 +349,26 @@ def undefined_route_handlers(source):
     return undefined
 
 
+def undefined_branch_handlers(source):
+    """Map undefined callable names to the methods that reference them.
+
+    Covers the direct calls in ``do_GET`` (including every ``elif`` branch) and
+    ``do_POST``.  The GET route-table lambdas are also visited here, so the two
+    checks together leave no request path uninspected.
+    """
+    tree = ast.parse(source)
+    bindings = ModuleBindings()
+    bindings.visit(tree)
+    allowed = bindings.names | set(dir(builtins)) | globals_aliases(tree)
+
+    undefined = {}
+    for method_name in ("do_GET", "do_POST"):
+        called = called_names_in_method(find_method(tree, method_name))
+        for name in sorted(called - allowed):
+            undefined.setdefault(name, []).append(method_name)
+    return undefined
+
+
 class TestDashboardRouteHandlerIntegrity(unittest.TestCase):
     def test_route_table_is_populated(self):
         tree = ast.parse(source_of_dashboard_server())
@@ -301,6 +391,42 @@ class TestDashboardRouteHandlerIntegrity(unittest.TestCase):
         self.assertEqual(
             undefined_route_handlers(SYNTHETIC_SOURCE),
             {"api_pnl_attribution": ["/broken"]},
+        )
+
+    def test_get_branches_and_post_calls_resolve(self):
+        """Every callable invoked by a GET elif branch or POST branch exists."""
+        undefined = undefined_branch_handlers(source_of_dashboard_server())
+        self.assertEqual(
+            undefined, {},
+            msg="undefined handlers referenced by GET/POST branches: " + repr(undefined),
+        )
+
+    def test_branch_checker_reaches_get_elifs_and_post(self):
+        """The scan is not limited to the GET route table."""
+        source = source_of_dashboard_server()
+        tree = ast.parse(source)
+        get_calls = called_names_in_method(find_method(tree, "do_GET"))
+        for name in ("api_price_estimates", "api_universe", "api_backtest_experiments"):
+            self.assertIn(name, get_calls)
+        post_calls = called_names_in_method(find_method(tree, "do_POST"))
+        for name in (
+            "queue_operator_action",
+            "_save_capital_policy",
+            "_build_bucket_preset",
+            "_write_json",
+            "api_execute_arbitrage",
+            "api_order_submit",
+        ):
+            self.assertIn(name, post_calls)
+
+    def test_checker_detects_undefined_branch_and_post_handlers(self):
+        """A removed GET elif or POST handler is still caught."""
+        self.assertEqual(
+            undefined_branch_handlers(SYNTHETIC_BRANCH_SOURCE),
+            {
+                "api_missing_order_handler": ["do_POST"],
+                "api_price_estimates": ["do_GET"],
+            },
         )
 
 
