@@ -1,6 +1,7 @@
 import os
 import tempfile
 import json
+from datetime import datetime, timezone
 
 import portfolio_optimizer as po
 
@@ -26,7 +27,10 @@ def test_inbox_approved_executed_and_deleted():
     tmp = tempfile.mkdtemp()
     pf = os.path.join(tmp, "pending_approvals.json")
     inbox = os.path.join(tmp, "approvals_inbox")
-    _write_inbox(inbox, "app1", {"status": "approved", "side": "BUY", "currency": "BTC", "size_usd": 25})
+    # Fresh timestamp: approvals without a readable created_at are expired by
+    # design and must never execute.
+    _write_inbox(inbox, "app1", {"status": "approved", "side": "BUY", "currency": "BTC", "size_usd": 25,
+                                 "created_at": datetime.now(timezone.utc).isoformat()})
     _write_inbox(inbox, "pend1", {"status": "pending", "side": "BUY", "currency": "ETH", "size_usd": 10})
     _write_inbox(inbox, "deny1", {"status": "denied", "side": "SELL", "currency": "SOL", "size_usd": 5})
 

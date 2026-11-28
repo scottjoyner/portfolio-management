@@ -46,8 +46,12 @@ def _guard_state():
 # ---------------------------------------------------------------------------
 
 def test_live_data_dir_points_at_the_repo_data_directory():
-    assert data_guard.live_data_dir().name == "data"
-    assert (data_guard.live_data_dir() / "paper_trader_v4_state.json").exists()
+    data_dir = data_guard.live_data_dir()
+    assert data_dir.name == "data"
+    # .gitkeep is versioned; a paper-trading ledger is operator state and is
+    # deliberately absent in a fresh checkout or CI runner. Asserting on the
+    # ledger made this test depend on a particular operator's machine.
+    assert (data_dir / ".gitkeep").is_file()
 
 
 @pytest.mark.parametrize(

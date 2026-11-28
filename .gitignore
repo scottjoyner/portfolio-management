@@ -219,10 +219,13 @@ data/quarantine_test_artifacts_*/
 # Derived candle exports for the sentiment decision harness. Regenerate with
 #   python scripts/export_clean_candles.py --symbol BTC-USD --granularity 3600 \
 #     --out data/sentiment_harness/candles/BTC-USD-1h.jsonl
-# These are cleaned views of data/feed_cache, not source data. Recorded sentiment
-# readings under data/sentiment_harness/sentiment/ ARE tracked -- they cannot be
-# regenerated, since re-reading Grok would cost money and may not reproduce.
+# These are cleaned views of data/feed_cache, not source data. Recorded Grok
+# sentiment readings under data/sentiment_harness/sentiment/ ARE tracked -- they
+# cannot be regenerated, since re-reading Grok costs money and may not reproduce.
+# The alternative.me Fear & Greed series has no such constraint: it is regenerated
+# by scripts/fetch_free_sentiment.py, so it is runtime state, not a source fixture.
 data/sentiment_harness/candles/
+data/sentiment_harness/sentiment/fear-greed.jsonl
 
 # Backtest scorecards are regenerable research artifacts and accumulate quickly.
 # The replay that writes them is scripts/run-decision-classifier-replay.mjs.

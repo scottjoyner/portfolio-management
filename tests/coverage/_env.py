@@ -11,6 +11,7 @@ importing the modules under test.  All DB access is subsequently mocked with
 
 from __future__ import annotations
 
+import os
 import sys
 import types
 from datetime import datetime, timezone
@@ -178,11 +179,20 @@ def install_stubs() -> None:
 
     sys.modules["backtest.models"] = backtest_models
 
+    # research/* inserts tests/coverage on sys.path so it can import this
+    # helper, which makes the test-only `apps` package (tests/coverage/apps)
+    # shadow the repo's real `apps` namespace. Pin `apps` to the checkout's
+    # own tree so `apps.paper_exchange.engine` resolves to the compatibility
+    # re-export of the canonical trading_system implementation.
+    repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    apps = types.ModuleType("apps")
+    apps.__path__ = [os.path.join(repo_root, "apps")]
+    sys.modules["apps"] = apps
+
     # Inject root-level 'research' package pointing to trading_system.research
     # so tests that do `from research import models` work.
     try:
         import importlib
-        import types
         _tsr = importlib.import_module("trading_system.research")
         _research_pkg = types.ModuleType("research")
         _research_pkg.__path__ = getattr(_tsr, "__path__", None)

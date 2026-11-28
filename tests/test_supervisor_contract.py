@@ -219,10 +219,19 @@ class TestTraderTestSuiteCannotDeleteOperatorData(unittest.TestCase):
 
     def _paths(self):
         import importlib.util
+        import logging
 
         spec = importlib.util.spec_from_file_location("v4suite", self.SUITE)
         module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        # Importing the coverage suite calls logging.disable(logging.CRITICAL)
+        # at module scope and never restores it. We only want its path helper,
+        # but a full-suite run would then silently swallow every later
+        # assertLogs() assertion (including the optimizer's safety warnings).
+        disabled = logging.root.manager.disable
+        try:
+            spec.loader.exec_module(module)
+        finally:
+            logging.disable(disabled)
         return module, module._state_paths_to_clear(REPO_ROOT)
 
     def test_deletion_set_never_contains_a_backup(self):
