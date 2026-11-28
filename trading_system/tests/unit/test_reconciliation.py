@@ -1,5 +1,5 @@
 from core.models.domain import ExchangeTrustScore
-from exchange.coinbase.reconciliation.service import ExchangeStateReconciler
+from trading_system.exchange.coinbase.reconciliation.service import ExchangeStateReconciler
 
 
 def test_reconciliation_degraded_then_untrusted():

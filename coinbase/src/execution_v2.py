@@ -371,6 +371,20 @@ class BracketManager:
 
         actual_entry = entry_result.fill_price if entry_result.fill_price else entry_price
 
+        # Feedback: record realized slippage for the entry fill so the slippage
+        # model can calibrate its future estimates.
+        try:
+            from coinbase.src.slippage_model import get_slippage_model, Side as _SlipSide
+            _slip_side = _SlipSide.BUY if str(side).upper() == "BUY" else _SlipSide.SELL
+            get_slippage_model().record_fill(
+                product_id=product_id,
+                side=_slip_side,
+                intended_price=float(entry_price),
+                actual_fill_price=float(actual_entry),
+                size_base=float(base_size),
+            )
+        except Exception:
+            pass
         # Validate stop/target sanity. If validation fails we cancel the entry
         # order we just placed so we never leave a dangling open position with
         # no stop or target.

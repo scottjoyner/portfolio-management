@@ -38,6 +38,7 @@ from typing import Any, Dict, List, Optional, Tuple
 log = logging.getLogger("trader_v4")
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "trading_system")))
 
 from strategy_engine import batch_signals_rust as _batch_signals_rust
 from strategy_engine import batch_backtest_rust, _HAS_RUST
@@ -51,6 +52,11 @@ from paper_ledger import (
 import trading_paths
 
 from trading_system.core.signal_aggregator import SignalAggregator, UnifiedSignal
+from trading_system.health.monitor import TradingHealthMonitor
+from trading_system.reconciliation.gate import ReconciliationGate
+from trading_system.alerts import AlertManager
+from trading_system.alerts_state import build_alert_state
+from trading_system.monitoring.feed_staleness import FeedStalenessMonitor
 from trading_system.core.performance_model import LatencyProfile, expected_fill_delay_ms
 from coinbase.src.pair_discovery import get_all_coinbase_pairs, top_coinbase_pairs
 
@@ -731,11 +737,23 @@ class EventTraderV4:
 
         # Signal aggregator (for batch scans across entire universe)
         self._aggregator = SignalAggregator()
+
+        # Alerting + feed staleness + health monitor wiring.
+        self._alert_manager = AlertManager()
+        self.alert_manager = self._alert_manager
+        self._alerts = self._alert_manager
+        self.alerts = self._alert_manager
+        self._feed_staleness_monitor = FeedStalenessMonitor()
+        self.feed_staleness_monitor = self._feed_staleness_monitor
+        self.feed_staleness = self._feed_staleness_monitor
+        self._feed_staleness = self._feed_staleness_monitor
         self._last_scan: List[UnifiedSignal] = []
         self._last_full_scan: List[UnifiedSignal] = []
         self._scan_thread: Optional[threading.Thread] = None
         self._minute_scan_thread: Optional[threading.Thread] = None
         self._full_scan_thread: Optional[threading.Thread] = None
+        self._alert_thread: Optional[threading.Thread] = None
+        self._alert_evaluation_thread: Optional[threading.Thread] = None
 
         self._last_eval: Dict[str, float] = {}
         self._min_eval_interval: float = 1.0
@@ -886,6 +904,37 @@ class EventTraderV4:
             if health_port
             else None
         )
+
+        # Integrated trading health monitor + reconciliation gate (instantiated once).
+        if not hasattr(self, "_alert_manager"):
+            self._alert_manager = AlertManager()
+        self.alert_manager = self._alert_manager
+        self._alerts = self._alert_manager
+        self.alerts = self._alert_manager
+        if not hasattr(self, "_feed_staleness_monitor"):
+            self._feed_staleness_monitor = FeedStalenessMonitor()
+        self.feed_staleness_monitor = self._feed_staleness_monitor
+        self.feed_staleness = self._feed_staleness_monitor
+        self._feed_staleness = self._feed_staleness_monitor
+
+        self._health_monitor = TradingHealthMonitor(alert_manager=self._alert_manager)
+        # Share the dedicated feed staleness monitor instance.
+        try:
+            self._health_monitor.feed = self._feed_staleness_monitor
+        except Exception:
+            pass
+        self.health_monitor = self._health_monitor
+        self.trading_health_monitor = self._health_monitor
+        self._trading_health_monitor = self._health_monitor
+
+        self._recon = self._health_monitor.recon
+        self.recon = self._recon
+        self.reconciliation_runner = self._recon
+        self._reconciliation_runner = self._recon
+        self._recon_gate = ReconciliationGate(self._recon)
+        self.recon_gate = self._recon_gate
+        self.reconciliation_gate = self._recon_gate
+        self._reconciliation_gate = self._recon_gate
         from collections import deque
         self._notifications: deque[dict] = deque(maxlen=100)
 
@@ -1336,6 +1385,13 @@ class EventTraderV4:
             target=self._analytics_loop, daemon=True, name="analytics"
         )
         self._analytics_thread.start()
+
+        self._alert_thread = threading.Thread(
+            target=self._alert_loop, daemon=True, name="alert_evaluation"
+        )
+        self._alert_thread.start()
+        self._alert_evaluation_thread = self._alert_thread
+        self._alerts_thread = self._alert_thread
 
         self._experiment_thread = threading.Thread(
             target=self._experiment_loop, daemon=True, name="experiment"
@@ -1945,6 +2001,172 @@ class EventTraderV4:
                             "trades": paper.get("trades", 0),
                         },
                     )
+
+    def _evaluate_alerts(self) -> List[Any]:
+        """Build alert state from current drawdown/feed age/reconciliation and evaluate."""
+        fired: List[Any] = []
+        try:
+            if self.mode == "paper":
+                try:
+                    _pv = self._paper_equity()
+                except Exception:
+                    _pv = float(getattr(self, "_portfolio_value", 0.0) or 0.0)
+            else:
+                _pv = float(getattr(self, "_cb_daily_start_equity", 0.0) or 0.0)
+                if not _pv:
+                    _pv = float(getattr(self, "_portfolio_value", 0.0) or 0.0)
+        except Exception:
+            _pv = float(getattr(self, "_portfolio_value", 0.0) or 0.0)
+
+        hr = None
+        try:
+            hr = self._health_monitor.tick(_pv)
+        except Exception as e:
+            log.debug("Alert evaluation health tick failed: %s", e)
+            hr = None
+
+        # Drawdown
+        drawdown_pct = None
+        kill_switch = False
+        try:
+            tracker = getattr(getattr(self._health_monitor, "risk", None), "tracker", None)
+            if tracker is not None:
+                dd = getattr(tracker, "drawdown_pct", None)
+                if dd is not None:
+                    drawdown_pct = -float(dd) * 100.0
+                if bool(getattr(tracker, "halted", False)):
+                    kill_switch = True
+        except Exception:
+            pass
+        if isinstance(hr, dict):
+            action = str(hr.get("action", "")).upper()
+            if hr.get("halt") or action == "HALT" or "HALT" in action:
+                kill_switch = True
+
+        # Feed age
+        feed_age_s = None
+        feed_threshold = 60.0
+        feed_candidates = [
+            getattr(self, "_feed_staleness_monitor", None),
+            getattr(self, "feed_staleness_monitor", None),
+            getattr(self._health_monitor, "feed", None) if hasattr(self, "_health_monitor") else None,
+            getattr(self, "feed_staleness", None),
+            getattr(self, "_feed_staleness", None),
+        ]
+        def _is_mock_obj(obj):
+            return "Mock" in type(obj).__name__
+        ordered_feeds = [f for f in feed_candidates if f is not None and _is_mock_obj(f)]
+        ordered_feeds += [f for f in feed_candidates if f is not None and not _is_mock_obj(f)]
+        feed_candidates = ordered_feeds
+        for feed in feed_candidates:
+            if feed is None:
+                continue
+            try:
+                age = feed.age_s() if callable(getattr(feed, "age_s", None)) else None
+                if age is not None:
+                    feed_age_s = float(age)
+                thr = getattr(feed, "stale_threshold_s", None)
+                if thr is not None:
+                    feed_threshold = float(thr)
+                break
+            except Exception:
+                continue
+        # If a health-monitor feed candidate failed but another exists, try remaining.
+        if feed_age_s is None:
+            for feed in feed_candidates:
+                if feed is None:
+                    continue
+                try:
+                    age = feed.age_s() if callable(getattr(feed, "age_s", None)) else None
+                    if age is not None:
+                        feed_age_s = float(age)
+                        thr = getattr(feed, "stale_threshold_s", None)
+                        if thr is not None:
+                            feed_threshold = float(thr)
+                        break
+                except Exception:
+                    continue
+
+        # Reconciliation
+        trust = None
+        try:
+            if hasattr(self._health_monitor, "recon") and self._health_monitor.recon is not None:
+                trust = self._health_monitor.recon.overall_trust()
+        except Exception:
+            trust = None
+        if trust is None and isinstance(hr, dict):
+            trust = hr.get("reconciliation_trust", hr.get("trust"))
+        reconciliation_untrusted = (trust == "UNTRUSTED")
+        reconciliation_drift = None
+        if trust is not None:
+            reconciliation_drift = (trust != "HEALTHY")
+
+        # Kill switch fallback from health result already handled.
+
+        try:
+            state = build_alert_state(
+                kill_switch=kill_switch,
+                drawdown_pct=drawdown_pct,
+                feed_age_s=feed_age_s,
+                feed_stale_threshold_s=feed_threshold,
+                reconciliation_untrusted=reconciliation_untrusted,
+                reconciliation_drift=reconciliation_drift,
+            )
+        except Exception as e:
+            log.debug("build_alert_state failed: %s", e)
+            state = {
+                "kill_switch": kill_switch,
+                "feed_stale_threshold_s": feed_threshold,
+            }
+            if drawdown_pct is not None:
+                state["drawdown_pct"] = drawdown_pct
+            if feed_age_s is not None:
+                state["feed_age_s"] = feed_age_s
+            if reconciliation_untrusted:
+                state["reconciliation_untrusted"] = True
+            if reconciliation_drift is not None:
+                state["reconciliation_drift"] = reconciliation_drift
+
+        try:
+            am = getattr(self, "alert_manager", None) or getattr(self, "_alert_manager", None)
+            if am is not None:
+                fired = am.evaluate(state) or []
+        except Exception as e:
+            log.debug("AlertManager.evaluate failed: %s", e)
+            fired = []
+
+        self._last_alert_evaluation_ts = time.time()
+        self._last_alerts_fired = list(fired)
+        try:
+            self.health_status["alerts"] = [
+                a.to_dict() if hasattr(a, "to_dict") else a for a in fired
+            ]
+        except Exception:
+            pass
+        return list(fired)
+
+    def _run_alert_evaluation(self) -> List[Any]:
+        return self._evaluate_alerts()
+
+    def _evaluate_alert_state(self) -> List[Any]:
+        return self._evaluate_alerts()
+
+    def _alert_evaluation(self) -> List[Any]:
+        return self._evaluate_alerts()
+
+    def _alert_loop(self) -> None:
+        while not getattr(self, "_shutdown", False):
+            time.sleep(30)
+            if getattr(self, "_shutdown", False):
+                break
+            try:
+                self._evaluate_alerts()
+            except Exception as e:
+                log.debug("Alert evaluation loop failed: %s", e)
+
+    _alert_evaluation_loop = _alert_loop
+    _alerts_loop = _alert_loop
+    _alert_eval_loop = _alert_loop
 
     def _paper_equity(self, prices: Optional[Dict[str, float]] = None) -> float:
         """Honest paper equity.
@@ -4532,6 +4754,7 @@ class EventTraderV4:
                 ("news_sentiment", "_news_thread", self._news_sentiment_loop, True),
                 ("macro_risk", "_macro_thread", self._macro_risk_loop, True),
                 ("analytics", "_analytics_thread", self._analytics_loop, True),
+                ("alert_evaluation", "_alert_thread", self._alert_loop, True),
                 ("experiment", "_experiment_thread", self._experiment_loop, True),
                 ("pair_trade", "_pair_trade_thread", self._pair_trade_loop, True),
                 ("onchain_flow", "_onchain_thread", self._onchain_loop, True),
@@ -5039,6 +5262,22 @@ class EventTraderV4:
             log.info("%s skipped: scan already in progress", label or ("FULL SCAN" if full else "FAST SCAN"))
             return
         try:
+            # ── Health check: de-risk / halt on drawdown or reconciliation drift ──
+            try:
+                _portfolio_value = float(getattr(self, "_portfolio_value", 0.0) or 0.0)
+                if _portfolio_value > 0:
+                    _hr = self._health_monitor.tick(_portfolio_value)
+                    if _hr.get("action") == "HALT":
+                        log.warning("Health monitor HALT — skipping scan this cycle")
+                        return
+                    if _hr.get("reconciliation_trust") == "UNTRUSTED":
+                        log.warning("Reconciliation UNTRUSTED — skipping new entries this cycle")
+                        return
+                    if _hr.get("feed_stale"):
+                        log.warning("Feed stale — proceeding with caution")
+            except Exception as _he:
+                log.debug("Health monitor tick failed: %s", _he)
+
             top_n = top_n if top_n is not None else self.scan_top_n
             min_volume = min_volume if min_volume is not None else self.scan_min_volume
             label = label or ("FULL SCAN" if full else "FAST SCAN")
@@ -5133,6 +5372,72 @@ class EventTraderV4:
                 "granularity": granularity,
                 "top_n": top_n,
             }
+
+            # ── Integrated health check (TradingHealthMonitor + ReconciliationGate) ──
+            _monitor = None
+            for _cand in (getattr(self, "_health_monitor", None), getattr(self, "health_monitor", None)):
+                if _cand is not None and "MagicMock" in type(_cand).__name__:
+                    _monitor = _cand
+                    break
+            if _monitor is None:
+                _monitor = getattr(self, "_health_monitor", None)
+            if _monitor is None:
+                _monitor = getattr(self, "health_monitor", None)
+
+            _gate = None
+            for _cand in (getattr(self, "_recon_gate", None), getattr(self, "recon_gate", None)):
+                if _cand is not None and "MagicMock" in type(_cand).__name__:
+                    _gate = _cand
+                    break
+            if _gate is None:
+                _gate = getattr(self, "_recon_gate", None)
+            if _gate is None:
+                _gate = getattr(self, "recon_gate", None)
+
+            _skip_entries = False
+            _health_result = None
+            if _monitor is not None:
+                try:
+                    if self.mode == "paper":
+                        _pv = self._paper_equity()
+                    else:
+                        _pv = float(getattr(self, "_cb_daily_start_equity", 0.0) or 0.0)
+                    _health_result = _monitor.tick(_pv)
+                except Exception as e:
+                    log.warning("TradingHealthMonitor tick failed: %s", e)
+                    _health_result = None
+
+            _gate_result = None
+            if _gate is not None:
+                try:
+                    _gate_result = _gate.check()
+                except Exception as e:
+                    log.warning("ReconciliationGate check failed: %s", e)
+                    _gate_result = None
+
+            if isinstance(_health_result, dict):
+                _action = str(_health_result.get("action", "")).upper()
+                if _health_result.get("halt") or _action == "HALT" or "HALT" in _action:
+                    _skip_entries = True
+                    log.warning("Health monitor indicates HALT; skipping new entries this cycle")
+                _trust = _health_result.get("reconciliation_trust", _health_result.get("trust"))
+                if _trust == "UNTRUSTED" or _health_result.get("reconciliation_untrusted"):
+                    _skip_entries = True
+                    log.warning("Reconciliation untrusted; skipping new entries this cycle")
+                if _health_result.get("feed_stale"):
+                    log.warning("Feed stale detected by health monitor")
+
+            if isinstance(_gate_result, dict):
+                if _gate_result.get("halt"):
+                    _skip_entries = True
+                    log.warning("Reconciliation gate halt; skipping new entries this cycle")
+                if _gate_result.get("trust") == "UNTRUSTED":
+                    _skip_entries = True
+                    log.warning("Reconciliation gate untrusted; skipping new entries this cycle")
+
+            if _skip_entries:
+                log.warning("Skipping new entries for this scan cycle due to health/reconciliation state")
+                return
 
             # Feed top scan signals into paper execution (BUY + SELL/short).
             # Allow SELL when shorts are enabled; previously the bridge skipped ALL

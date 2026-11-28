@@ -205,3 +205,49 @@ class TestGlobals(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestSlippageFeedback(unittest.TestCase):
+    def setUp(self):
+        self.m = sm.SlippageModel(sm.OrderBookCache())
+
+    def test_record_fill_returns_realized_bps(self):
+        realized = self.m.record_fill("P", sm.Side.BUY, 100.0, 100.05)
+        self.assertAlmostEqual(realized, 5.0, places=3)
+
+    def test_record_fill_sell(self):
+        realized = self.m.record_fill("P", sm.Side.SELL, 100.0, 99.95)
+        self.assertAlmostEqual(realized, 5.0, places=3)
+
+    def test_record_fill_invalid_prices(self):
+        self.assertEqual(self.m.record_fill("P", sm.Side.BUY, 0.0, 100.0), 0.0)
+        self.assertEqual(self.m.record_fill("P", sm.Side.BUY, 100.0, 0.0), 0.0)
+
+    def test_multiplier_neutral_before_min_samples(self):
+        self.m.record_fill("P", sm.Side.BUY, 100.0, 100.1)
+        # Fewer than min_samples -> multiplier unchanged (1.0)
+        self.assertAlmostEqual(self.m.get_slippage_multiplier("P"), 1.0)
+
+    def test_multiplier_updates_after_min_samples(self):
+        for _ in range(6):
+            self.m.record_fill("P", sm.Side.BUY, 100.0, 100.1, estimated_slippage_bps=2.0)
+        mult = self.m.get_slippage_multiplier("P")
+        self.assertGreater(mult, 1.0)
+
+    def test_slippage_stats_empty(self):
+        stats = self.m.slippage_stats("NONE")
+        self.assertEqual(stats["count"], 0)
+
+    def test_slippage_stats_populated(self):
+        for _ in range(3):
+            self.m.record_fill("Q", sm.Side.BUY, 100.0, 100.05, estimated_slippage_bps=2.0)
+        stats = self.m.slippage_stats("Q")
+        self.assertEqual(stats["count"], 3)
+        self.assertGreater(stats["mean_realized_bps"], 0)
+
+    def test_feedback_affects_estimate(self):
+        base = self.m.estimate_slippage("R", sm.Side.BUY, sm.OrderType.MARKET, 0.1, 100.0, 10.0, atr=1.0)
+        for _ in range(6):
+            self.m.record_fill("R", sm.Side.BUY, 100.0, 100.2, estimated_slippage_bps=base.slippage_bps)
+        new = self.m.estimate_slippage("R", sm.Side.BUY, sm.OrderType.MARKET, 0.1, 100.0, 10.0, atr=1.0)
+        self.assertNotEqual(new.slippage_bps, base.slippage_bps)

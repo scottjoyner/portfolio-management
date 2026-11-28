@@ -147,6 +147,75 @@ class SlippageModel:
         # Maker/taker model
         self.base_maker_prob = 0.3  # Base probability for limit orders
         self.queue_decay = 0.95  # Per level in queue
+
+        # Feedback state: learned per-product slippage multiplier (EMA).
+        self._slippage_mult: Dict[str, float] = {}
+        self._global_slippage_mult: float = 1.0
+        self._fill_history = deque(maxlen=500)
+        self._feedback_alpha: float = 0.1
+        self._min_samples: int = 5
+
+    def record_fill(
+        self,
+        product_id: str,
+        side: Side,
+        intended_price: float,
+        actual_fill_price: float,
+        size_base: float = 0.0,
+        estimated_slippage_bps: float = 0.0,
+    ) -> float:
+        if intended_price <= 0 or actual_fill_price <= 0:
+            return 0.0
+        if side == Side.BUY:
+            realized_bps = (actual_fill_price - intended_price) / intended_price * 10000.0
+        else:
+            realized_bps = (intended_price - actual_fill_price) / intended_price * 10000.0
+        realized_bps = max(realized_bps, 0.0)
+
+        self._fill_history.append({
+            'product_id': product_id,
+            'side': side.value,
+            'intended_price': intended_price,
+            'actual_fill_price': actual_fill_price,
+            'size_base': size_base,
+            'realized_bps': realized_bps,
+            'estimated_bps': estimated_slippage_bps,
+            'ts': time.time(),
+        })
+
+        mult = self._slippage_mult.get(product_id, self._global_slippage_mult)
+        if estimated_slippage_bps and estimated_slippage_bps > 0:
+            ratio = realized_bps / estimated_slippage_bps
+        else:
+            baseline = max(self.min_slippage_bps, 1e-6)
+            ratio = realized_bps / baseline
+        ratio = max(0.1, min(10.0, ratio))
+        new_mult = (1 - self._feedback_alpha) * mult + self._feedback_alpha * ratio
+
+        samples = sum(1 for f in self._fill_history if f['product_id'] == product_id)
+        if samples >= self._min_samples:
+            self._slippage_mult[product_id] = new_mult
+            self._global_slippage_mult = (
+                (1 - self._feedback_alpha) * self._global_slippage_mult
+                + self._feedback_alpha * ratio
+            )
+        return realized_bps
+
+    def get_slippage_multiplier(self, product_id: str) -> float:
+        return self._slippage_mult.get(product_id, self._global_slippage_mult)
+
+    def slippage_stats(self, product_id=None):
+        fills = [f for f in self._fill_history
+                 if product_id is None or f['product_id'] == product_id]
+        if not fills:
+            return {'count': 0, 'mean_realized_bps': 0.0, 'mean_estimated_bps': 0.0}
+        return {
+            'count': len(fills),
+            'mean_realized_bps': sum(f['realized_bps'] for f in fills) / len(fills),
+            'mean_estimated_bps': sum(f['estimated_bps'] for f in fills) / len(fills),
+            'multiplier': self.get_slippage_multiplier(product_id) if product_id else self._global_slippage_mult,
+        }
+
     
     def estimate_slippage(
         self,
@@ -184,6 +253,8 @@ class SlippageModel:
         # Urgency multiplier
         impact_bps *= (0.5 + 0.5 * urgency)
         
+        # Apply learned feedback multiplier (if any samples recorded)
+        impact_bps *= self.get_slippage_multiplier(product_id)
         # Clamp
         impact_bps = max(self.min_slippage_bps, min(self.max_slippage_bps, impact_bps))
         
