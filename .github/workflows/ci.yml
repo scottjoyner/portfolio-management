@@ -272,6 +272,10 @@ jobs:
       PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/trading_system
     steps:
     - uses: actions/checkout@v4
+      with:
+        # tests/test_preflight_dashboard_assets.py compares against a known
+        # historical commit; a depth-1 checkout cannot resolve it.
+        fetch-depth: 0
     - name: Set up Python
       uses: actions/setup-python@v5
       with:
