@@ -349,15 +349,20 @@ class TestDetector(TestCase):
         self.assertIsNone(d.analyze(m))
 
     def test_analyze_overpricing(self):
+        # No calendar date: a dated question re-derives the fair probability
+        # from wall-clock time, so this assertion expires as the date nears.
         d = CryptoPriceDivergenceDetector(coinbase_prices={"BTC-USD": 85000.0})
-        m = mk_market("Will BTC reach $100k by Dec 2026?", mid=0.7)
+        m = mk_market("Will BTC reach $100k?", mid=0.7, end_date="")
         r = d.analyze(m)
         self.assertIsNotNone(r)
         self.assertEqual(r.signal, "PM_OVERPRICING_YES")
 
     def test_analyze_underpricing(self):
+        # Same reason as the overpricing case: use the detector's deterministic
+        # 0.5-year fallback rather than a question whose expiry is in the
+        # question text. The signal must not depend on the day the suite runs.
         d = CryptoPriceDivergenceDetector(coinbase_prices={"BTC-USD": 85000.0})
-        m = mk_market("Will BTC reach $100k by Dec 2026?", mid=0.1)
+        m = mk_market("Will BTC reach $100k?", mid=0.1, end_date="")
         r = d.analyze(m)
         self.assertIsNotNone(r)
         self.assertEqual(r.signal, "PM_UNDERPRICING_YES")

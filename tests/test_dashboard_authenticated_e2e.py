@@ -146,6 +146,25 @@ def _refuse_if_sandbox_shares_the_deployment(sandbox: Path) -> None:
         )
 
 
+def _stub_sandbox_price(server: Path) -> None:
+    """Replace the external price fetch in the sandbox copy only.
+
+    ``POST /orders/submit`` fails closed when Coinbase's public REST feed cannot
+    be reached, which is the normal state of a CI runner or an offline checkout.
+    Without a price the approval round trip cannot be exercised at all: every
+    order returns 400 and the tests stop proving anything about persistence,
+    approvals or denial. Patch the throwaway server copy with a deterministic
+    price instead of weakening the endpoint or skipping the assertions. The
+    operator's checkout is never edited, and a source change that removes the
+    patch point fails loudly here.
+    """
+    source = server.read_text(encoding="utf-8")
+    marker = "def _last_price(symbol):\n"
+    assert source.count(marker) == 1, "dashboard price fetch hook changed"
+    stub = marker + "    return 60000.0  # hermetic sandbox price for e2e order submission\n"
+    server.write_text(source.replace(marker, stub, 1), encoding="utf-8")
+
+
 def _register_sandbox_teardown(request, path: Path, keep_var: str) -> None:
     """Remove an explicitly requested sandbox at session end.
 
@@ -203,6 +222,7 @@ def sandbox(request, tmp_path_factory):
     assert server.exists(), "sandbox is missing the dashboard server"
     # The whole point: ROOT must not be the operator's checkout.
     assert server.resolve().parents[2] == sandbox, "sandbox ROOT resolved to the real repo"
+    _stub_sandbox_price(server)
     _register_sandbox_teardown(request, sandbox, "AUTH_E2E_KEEP_SANDBOX")
     return sandbox
 

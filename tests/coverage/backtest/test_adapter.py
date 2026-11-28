@@ -3,6 +3,10 @@ import unittest
 
 from trading_system.backtest.adapter import MarketDataAdapter, MockMarketDataAdapter
 
+# Use asyncio.run rather than asyncio.get_event_loop(): Python 3.14 no longer
+# creates an implicit loop in the main thread, so the old form raises
+# RuntimeError before the adapter is ever exercised.
+
 
 class TestAdapter(unittest.TestCase):
     def test_abstract_cannot_instantiate(self):
@@ -12,9 +16,9 @@ class TestAdapter(unittest.TestCase):
     def test_mock_connect_disconnect(self):
         a = MockMarketDataAdapter()
         self.assertFalse(a.connected)
-        self.assertTrue(asyncio.get_event_loop().run_until_complete(a.connect()))
+        self.assertTrue(asyncio.run(a.connect()))
         self.assertTrue(a.connected)
-        asyncio.get_event_loop().run_until_complete(a.disconnect())
+        asyncio.run(a.disconnect())
         self.assertFalse(a.connected)
 
     def test_get_current_price(self):
@@ -29,7 +33,7 @@ class TestAdapter(unittest.TestCase):
 
     def test_fetch_returns_bars(self):
         a = MockMarketDataAdapter()
-        asyncio.get_event_loop().run_until_complete(a.connect())
+        asyncio.run(a.connect())
         bars = a.fetch_historical_data("BTC-USD", "2024-01-01", "2024-01-02")
         self.assertEqual(len(bars), 1)
         self.assertIn("close", bars[0])

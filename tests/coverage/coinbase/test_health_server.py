@@ -1,11 +1,24 @@
 """Tests for coinbase/src/health_server.py"""
 from __future__ import annotations
 
+import socket
 from types import SimpleNamespace
 
 import pytest
 
 from coinbase.src.health_server import HealthServer, build_optimizer_status
+
+
+def _free_port() -> int:
+    """A port owned by this process only for the duration of the bind.
+
+    Hard-coded ports collide with whatever else runs on the host (a local
+    SSH forward held 18080 during the inventory run), which made these tests
+    fail for reasons unrelated to the health server.
+    """
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
 
 
 def test_health_server_start_stop():
@@ -15,7 +28,7 @@ def test_health_server_start_stop():
         calls["n"] += 1
         return {"ok": True}
 
-    srv = HealthServer(port=18080, status_fn=status_fn, name="test")
+    srv = HealthServer(port=_free_port(), status_fn=status_fn, name="test")
     srv.start()
     # start is idempotent
     srv.start()
@@ -25,13 +38,14 @@ def test_health_server_start_stop():
 
 
 def test_health_server_start_bind_fail():
-    # Use a port likely unavailable by double-binding
+    # Double-bind a scratch port so the failure is deterministic.
     def status_fn():
         return {}
 
-    srv = HealthServer(port=18081, status_fn=status_fn, name="t")
+    port = _free_port()
+    srv = HealthServer(port=port, status_fn=status_fn, name="t")
     srv.start()
-    srv2 = HealthServer(port=18081, status_fn=status_fn, name="t2")
+    srv2 = HealthServer(port=port, status_fn=status_fn, name="t2")
     # If first still holds the port, second may warn; just ensure no crash
     srv2.start()
     srv.stop()

@@ -29,7 +29,15 @@ def build_executor(products=None, api_secret="secret", **kw):
 
 class TestHelpers(unittest.TestCase):
     def test_repo_root(self):
-        self.assertTrue(fe._repo_root().endswith("portfolio-management"))
+        # The checkout directory is renamed in worktrees and CI sandboxes, so
+        # the contract is that the root contains the module under test -- not
+        # that the directory happens to be called ``portfolio-management``.
+        from pathlib import Path
+
+        root = Path(fe._repo_root()).resolve()
+        module = Path(fe.__file__).resolve()
+        self.assertTrue(module.is_relative_to(root), f"{module} is outside {root}")
+        self.assertTrue((root / "coinbase" / "src" / "futures_execution.py").is_file())
 
     def test_sdk_import_context(self):
         fake_dist = mock.MagicMock()

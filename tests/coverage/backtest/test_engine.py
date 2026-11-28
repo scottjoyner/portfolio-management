@@ -1,6 +1,9 @@
 import asyncio
 import unittest
 
+# Python 3.14 removed the implicit main-thread event loop; asyncio.run is the
+# supported way to drive these coroutines and works on older interpreters too.
+
 from trading_system.backtest.engine import (
     Config,
     BacktestResultSummary,
@@ -83,18 +86,18 @@ class TestBacktesterEngine(unittest.TestCase):
     def test_run_no_adapter(self):
         e = BacktesterEngine(Config("s", "2024-01-01", "2024-02-01"))
         with self.assertRaises(RuntimeError):
-            asyncio.get_event_loop().run_until_complete(e.run_backtest())
+            asyncio.run(e.run_backtest())
 
     def test_run_execute_fails(self):
         e = BacktesterEngine(Config("s", "2024-01-01", "2024-02-01"))
         e.set_market_adapter(object())
         with self.assertRaises(RuntimeError):
-            asyncio.get_event_loop().run_until_complete(e.run_backtest())
+            asyncio.run(e.run_backtest())
 
     def test_run_success_and_get_results(self):
         e = _Engine(Config("s", "2024-01-01", "2024-02-01"))
         e.set_market_adapter(object())
-        res = asyncio.get_event_loop().run_until_complete(e.run_backtest())
+        res = asyncio.run(e.run_backtest())
         self.assertEqual(res.total_return_pct, 5.0)
         self.assertIn("s:2024-01-01:2024-02-01", e.get_results())
 

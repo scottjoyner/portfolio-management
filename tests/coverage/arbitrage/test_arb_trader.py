@@ -7,6 +7,9 @@ import unittest
 from datetime import datetime
 from unittest.mock import patch, AsyncMock
 
+# Python 3.14 removed the implicit main-thread event loop; asyncio.run is the
+# supported way to drive these coroutines and works on older interpreters too.
+
 import trading_system.arbitrage.arb_trader as mod
 from trading_system.arbitrage.arb_trader import (
     OrderSide,
@@ -50,11 +53,11 @@ class FakeClient:
 class TestConnectionHealthMonitor(unittest.TestCase):
     def test_check_health(self):
         m = ConnectionHealthMonitor()
-        self.assertTrue(asyncio.get_event_loop().run_until_complete(m.check_health()))
+        self.assertTrue(asyncio.run(m.check_health()))
 
     def test_on_error_no_callbacks(self):
         m = ConnectionHealthMonitor()
-        asyncio.get_event_loop().run_until_complete(m.on_error(ValueError('x')))
+        asyncio.run(m.on_error(ValueError('x')))
 
     def test_on_error_with_callback(self):
         m = ConnectionHealthMonitor()
@@ -64,7 +67,7 @@ class TestConnectionHealthMonitor(unittest.TestCase):
             seen.append(e)
 
         m.error_callbacks.append(cb)
-        asyncio.get_event_loop().run_until_complete(m.on_error(ValueError('y')))
+        asyncio.run(m.on_error(ValueError('y')))
         self.assertEqual(len(seen), 1)
 
     def test_on_health_check_callbacks(self):
@@ -75,7 +78,7 @@ class TestConnectionHealthMonitor(unittest.TestCase):
             called.append(1)
 
         m.health_check_callbacks.append(cb)
-        asyncio.get_event_loop().run_until_complete(m.on_health_check())
+        asyncio.run(m.on_health_check())
         self.assertEqual(called, [1])
 
 
@@ -142,7 +145,7 @@ class TestRateLimiter(unittest.TestCase):
         slept = []
         lim = RateLimiter(requests_per_second=1000, burst_size=3)
         for _ in range(3):
-            asyncio.get_event_loop().run_until_complete(lim.acquire())
+            asyncio.run(lim.acquire())
         # No sleep expected during burst
 
     def test_rate_limit_sleeps(self):
@@ -154,8 +157,8 @@ class TestRateLimiter(unittest.TestCase):
 
         with patch('asyncio.sleep', fake_sleep):
             lim = RateLimiter(requests_per_second=1000, burst_size=1)
-            asyncio.get_event_loop().run_until_complete(lim.acquire())  # burst
-            asyncio.get_event_loop().run_until_complete(lim.acquire())  # sleeps
+            asyncio.run(lim.acquire())  # burst
+            asyncio.run(lim.acquire())  # sleeps
         self.assertTrue(len(slept) >= 1)
 
 

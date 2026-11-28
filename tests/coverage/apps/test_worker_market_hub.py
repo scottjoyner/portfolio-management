@@ -8,6 +8,10 @@ from tests.coverage.apps._helpers import install_fakes
 
 install_fakes({
     "core.config.settings": {"Settings": MagicMock()},
+    # redis is an optional runtime dependency (locked in CI, absent in a bare
+    # checkout). The two connection tests replace Redis.from_url themselves,
+    # so a fake module keeps them exercising the factory offline.
+    "redis": None,
 })
 
 from trading_system.apps.worker import market_hub as mh

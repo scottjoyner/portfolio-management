@@ -17,6 +17,8 @@ Fall back to SQLite (no Docker needed):
 """
 
 import os
+from pathlib import Path
+import shutil
 import subprocess
 
 import pytest
@@ -507,21 +509,58 @@ def test_indexes_exist(pg_engine):
 # Migration state tests
 # ---------------------------------------------------------------------------
 
-def test_alembic_check_passes():
+@pytest.fixture
+def alembic_bin(tmp_path):
+    """The alembic executable at the path CI exposes.
+
+    The inventory workflow installs alembic into the runner's environment and
+    then symlinks it to ``.venv/bin/alembic`` before running tests. A plain
+    checkout (and every git worktree) has no ``.venv``, so invoking that literal
+    path raises FileNotFoundError before the migration is even attempted. Create
+    the same shim from the installed executable for the duration of the test and
+    remove it afterwards, so the check still proves that the migration upgrades
+    cleanly in both environments.
+    """
+    repo_root = Path(__file__).resolve().parents[3]
+    shim = repo_root / ".venv" / "bin" / "alembic"
+    if shim.exists():
+        yield shim
+        return
+
+    installed = shutil.which("alembic")
+    if not installed:
+        pytest.skip("alembic executable is not installed")
+
+    created_dirs = [
+        directory for directory in (shim.parent.parent, shim.parent)
+        if not directory.exists()
+    ]
+    shim.parent.mkdir(parents=True, exist_ok=True)
+    shim.symlink_to(installed)
+    try:
+        yield shim
+    finally:
+        shim.unlink(missing_ok=True)
+        for directory in reversed(created_dirs):
+            try:
+                directory.rmdir()
+            except OSError:
+                break
+
+
+def test_alembic_check_passes(alembic_bin, tmp_path):
     """Migration should be upgradeable and the revision file matches head."""
-    import os
-    repo_root = os.path.join(os.path.dirname(__file__), "..", "..", "..")
-    alembic_bin = os.path.join(repo_root, ".venv", "bin", "alembic")
-    alembic_ini = os.path.join(repo_root, "trading_system", "alembic.ini")
-    trading_system_dir = os.path.join(repo_root, "trading_system")
+    repo_root = Path(__file__).resolve().parents[3]
+    alembic_ini = repo_root / "trading_system" / "alembic.ini"
+    trading_system_dir = repo_root / "trading_system"
     # Just verify the migration is upgradeable (not that it matches models perfectly)
     # The alembic check command detects drift between models and migration files,
     # which is expected during active development.
     result = subprocess.run(
-        [alembic_bin, "-c", alembic_ini, "upgrade", "head"],
+        [str(alembic_bin), "-c", str(alembic_ini), "upgrade", "head"],
         capture_output=True, text=True,
-        cwd=trading_system_dir,
-        env={**os.environ, "DATABASE_URL": "sqlite:///test_alembic_check.db"},
+        cwd=str(trading_system_dir),
+        env={**os.environ, "DATABASE_URL": f"sqlite:///{tmp_path / 'test_alembic_check.db'}"},
     )
     assert result.returncode == 0, f"alembic upgrade failed: {result.stdout}\n{result.stderr}"
 

@@ -2,6 +2,9 @@ import asyncio
 import unittest
 from unittest import mock
 
+# Python 3.14 removed the implicit main-thread event loop; asyncio.run is the
+# supported way to drive these coroutines and works on older interpreters too.
+
 from trading_system.backtest.advanced_testing import (
     MarketRegimeAnalyzer,
     SlippageModel,
@@ -14,32 +17,32 @@ from trading_system.backtest.advanced_testing import (
 class TestRegimeAnalyzer(unittest.TestCase):
     def test_classify_bull(self):
         a = MarketRegimeAnalyzer()
-        self.assertEqual(asyncio.get_event_loop().run_until_complete(
+        self.assertEqual(asyncio.run(
             a.classify_regime(2.0, 0.02, 0.7)), "bull_market")
 
     def test_classify_bear(self):
         a = MarketRegimeAnalyzer()
-        self.assertEqual(asyncio.get_event_loop().run_until_complete(
+        self.assertEqual(asyncio.run(
             a.classify_regime(-2.0, -0.03, -0.7)), "bear_market")
 
     def test_classify_choppy(self):
         a = MarketRegimeAnalyzer()
-        self.assertEqual(asyncio.get_event_loop().run_until_complete(
+        self.assertEqual(asyncio.run(
             a.classify_regime(0.4, 0.08, 0.2)), "choppy")
 
     def test_classify_default_bull_zero_vol(self):
         a = MarketRegimeAnalyzer()
-        self.assertEqual(asyncio.get_event_loop().run_until_complete(
+        self.assertEqual(asyncio.run(
             a.classify_regime(0.4, 0.0, 0.2)), "bull_market")
 
     def test_classify_default_bull_neg_vol(self):
         a = MarketRegimeAnalyzer()
-        self.assertEqual(asyncio.get_event_loop().run_until_complete(
+        self.assertEqual(asyncio.run(
             a.classify_regime(0.4, -0.08, 0.2)), "bull_market")
 
     def test_get_regime_statistics(self):
         a = MarketRegimeAnalyzer()
-        stats = asyncio.get_event_loop().run_until_complete(
+        stats = asyncio.run(
             a.get_regime_statistics("2024-01-01", "2024-12-31"))
         self.assertIn("bull_market", stats)
         self.assertEqual(stats["bull_market"]["expected_sharpe"], 1.8)
@@ -83,7 +86,7 @@ class TestTransactionCostAnalyzer(unittest.TestCase):
 class TestMultiStrategyEnsemble(unittest.TestCase):
     def test_simulate(self):
         e = MultiStrategyEnsemble()
-        r = asyncio.get_event_loop().run_until_complete(
+        r = asyncio.run(
             e.simulate_ensemble_performance(365))
         self.assertEqual(r["strategies_count"], 4)
         self.assertIn("correlation_matrix", r)
@@ -92,7 +95,7 @@ class TestMultiStrategyEnsemble(unittest.TestCase):
 
 class TestRunAdvanced(unittest.TestCase):
     def test_run(self):
-        res = asyncio.get_event_loop().run_until_complete(
+        res = asyncio.run(
             run_advanced_backtesting_test())
         self.assertIn("regime_analysis", res)
         self.assertIn("ensemble_performance", res)
@@ -112,7 +115,7 @@ class TestRunAdvanced(unittest.TestCase):
         with mock.patch(
             "trading_system.backtest.advanced_testing.SlippageModel", _FakeSlip
         ):
-            res = asyncio.get_event_loop().run_until_complete(
+            res = asyncio.run(
                 run_advanced_backtesting_test())
         self.assertIn("slippage_modeling", res)
 

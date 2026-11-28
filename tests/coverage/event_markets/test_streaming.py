@@ -39,7 +39,11 @@ class TestPriceUpdate(TestCase):
 class TestBaseStream(TestCase):
     def test_available(self):
         s = S._BaseStream(lambda u: None, name="t")
-        self.assertTrue(s.available())
+        # ``websocket-client`` is optional: ``S._ws`` is None when it is not
+        # installed. Assert the dependency-present branch with a sentinel so
+        # this test checks the stream's own logic on every runner.
+        with mock.patch.object(S, "_ws", object()):
+            self.assertTrue(s.available())
 
     def test_base_subscribe_and_headers_empty(self):
         s = S._BaseStream(lambda u: None, name="t")
@@ -223,7 +227,10 @@ class TestKalshiStream(TestCase):
     def test_available_with_auth(self):
         s = S.KalshiStream(["KX"], lambda u: None, api_key_id="k",
                            private_key_path="/tmp/does-not-exist.pem")
-        self.assertTrue(s.available())
+        # The private key need not exist for ``available()``: it only checks
+        # that the optional websocket dependency and the auth fields are set.
+        with mock.patch.object(S, "_ws", object()):
+            self.assertTrue(s.available())
 
     def test_handle_ticker(self):
         captured = []

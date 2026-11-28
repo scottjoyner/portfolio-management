@@ -1,5 +1,8 @@
 """Coverage tests for event_markets.polymarket_executor (network/lib mocked)."""
+import importlib.util
 import json
+import sys
+import types
 import urllib.error
 import urllib.request
 from unittest.mock import MagicMock, patch
@@ -37,7 +40,51 @@ def _client(**kw):
     )
 
 
+def _install_fake_clob_modules(monkeypatch):
+    """Stand in for the optional CLOB SDK when it is not installed.
+
+    ``py_clob_client`` comes from the venv lock in CI, but a bare checkout does
+    not have it. These tests replace every SDK symbol they exercise with fakes
+    anyway, so a minimal module tree keeps that coverage available offline
+    instead of turning twenty-one cases into import errors. All injected
+    modules are removed by monkeypatch at teardown.
+    """
+    attributes = {
+        "py_clob_client.client": {"ClobClient": MagicMock()},
+        "py_clob_client.clob_types": {
+            name: MagicMock() for name in (
+                "ApiCreds", "OrderArgs", "OrderType", "BalanceAllowanceParams",
+                "AssetType", "RequestArgs",
+            )
+        },
+        "py_clob_client.headers.headers": {"create_level_2_headers": MagicMock()},
+        "py_clob_client.http_helpers.helpers": {
+            "add_balance_allowance_params_to_url": MagicMock()
+        },
+        "py_clob_client.endpoints": {
+            "UPDATE_BALANCE_ALLOWANCE": "/ba/update",
+            "GET_BALANCE_ALLOWANCE": "/ba/get",
+        },
+        "py_clob_client.order_builder.constants": {"BUY": "BUY", "SELL": "SELL"},
+    }
+    names = ["py_clob_client"]
+    for name in attributes:
+        parts = name.split(".")
+        names.extend(".".join(parts[:i]) for i in range(1, len(parts) + 1))
+    modules = {name: types.ModuleType(name) for name in dict.fromkeys(names)}
+    for name, values in attributes.items():
+        for key, value in values.items():
+            setattr(modules[name], key, value)
+    for name, module in modules.items():
+        if "." in name:
+            parent, _, child = name.rpartition(".")
+            setattr(modules[parent], child, module)
+        monkeypatch.setitem(sys.modules, name, module)
+
+
 def _patch_clob(monkeypatch):
+    if importlib.util.find_spec("py_clob_client") is None:
+        _install_fake_clob_modules(monkeypatch)
     import py_clob_client.client as cc
     import py_clob_client.clob_types as ct
     import py_clob_client.headers.headers as hh

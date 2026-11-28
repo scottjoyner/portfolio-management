@@ -106,6 +106,22 @@ def _sandbox_root(tmp_path_factory) -> Path:
     return tmp_path_factory.mktemp("dashboard-state-paths-sandbox")
 
 
+def _stub_sandbox_price(server: Path) -> None:
+    """Give the sandbox order-submit endpoint a deterministic local price.
+
+    The real endpoint fetches a live Coinbase candle and refuses the order when
+    the feed is unreachable. On an offline runner that turns the path-isolation
+    assertions into "a 400 was written nowhere" rather than a real write. Patch
+    only the throwaway server copy; the checkout under test is untouched and a
+    renamed hook fails this assertion instead of silently skipping coverage.
+    """
+    source = server.read_text(encoding="utf-8")
+    marker = "def _last_price(symbol):\n"
+    assert source.count(marker) == 1, "dashboard price fetch hook changed"
+    stub = marker + "    return 60000.0  # hermetic sandbox price for e2e order submission\n"
+    server.write_text(source.replace(marker, stub, 1), encoding="utf-8")
+
+
 def _register_sandbox_teardown(request, path: Path, keep_var: str) -> None:
     """Remove a caller-requested sandbox at session end.
 
@@ -136,6 +152,7 @@ def sandbox(request, tmp_path_factory):
         target = sandbox / "rust_core" / so.name
         target.parent.mkdir(parents=True, exist_ok=True)
         target.symlink_to(so)
+    _stub_sandbox_price(sandbox / "trading_system" / "ui" / "dashboard_server.py")
     (sandbox / "data").mkdir(exist_ok=True)
     (sandbox / "logs").mkdir(exist_ok=True)
     _register_sandbox_teardown(request, sandbox, "STATE_PATHS_KEEP_SANDBOX")
