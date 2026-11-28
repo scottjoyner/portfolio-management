@@ -181,6 +181,11 @@ def run_suite(specs: List[Dict[str, Any]], baseline_name: str | None,
             if regressed:
                 for r in report["regressions"]:
                     print(f"  - {sc['name']}: {r}")
+            if report.get("sharpe_inconclusive"):
+                print(f"  ? {sc['name']}: {report['sharpe_inconclusive']}")
+            if report.get("filtered_expected"):
+                print(f"  ~ {sc['name']}: {len(report['filtered_expected'])} "
+                      f"threshold-filtered as designed (not regressions)")
         for name, pr, ms, rg in rows:
             print(f"{name:<20}{pr:>11.1%}{ms:>14.2f}{rg:>14}")
 

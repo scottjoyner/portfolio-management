@@ -22,7 +22,7 @@
 // Both arms are scored through the real recordForecastOutcome/summarize path so the
 // numbers are produced by the same code that would score a live forecast.
 
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import process from 'node:process';
 
 import { createInitialOperatorState } from '../packages/storage/src/operatorStore.mjs';
@@ -128,10 +128,14 @@ function runArm(candles, sentimentSeries, options) {
 
   for (let index = lookbackBars; index < candles.length - horizonBars; index += 1) {
     const slice = candles.slice(index - lookbackBars, index + 1);
-    const observations = slice.map(row => ({ price: row.close, timestamp: row.timestamp, volume: row.volume }));
+    // Candle rows use `t` in Unix seconds; the engine parses timestamps with
+    // `new Date(value)`, which treats numbers as milliseconds. Convert so the
+    // staleness guard sees the real candle time instead of 1970.
+    const toMs = row => row.timestamp ?? (row.t != null ? row.t * 1000 : null);
+    const observations = slice.map(row => ({ price: row.close, timestamp: toMs(row), volume: row.volume }));
     // `now` is the candle's own timestamp, so the engine's staleness guard stays
     // active and meaningful instead of rejecting every historical window.
-    const asOf = slice.at(-1).timestamp;
+    const asOf = toMs(slice.at(-1)) ?? undefined;
 
     const baselineResult = buildPriceForecast(state, {
       symbol: candles[index].symbol || 'BTC-USD',
@@ -168,7 +172,7 @@ function runArm(candles, sentimentSeries, options) {
     }
     const base = windowOutcomes[BASELINE_VERSION];
     const aug = windowOutcomes[SENTIMENT_AUGMENTED_VERSION];
-    if (base && aug) paired.push({ baseline: base, augmented: aug });
+    if (base && aug) paired.push({ index, baseline: base, augmented: aug });
   }
   return { outcomes, paired, byRegime, skippedNoSentiment, skippedNoOutcome };
 }
@@ -199,6 +203,8 @@ export function runHarness({ candles, sentimentSeries, options = {} }) {
     coinFlip: coinFlipReference(),
     // The comparable pair: identical windows on both sides.
     paired,
+    // Per-window pairs for offline decomposition (probabilities + outcomes).
+    pairedWindows: base.paired,
     pairedComparison: {
       brier: {
         raw: (paired.augmented.brierScore ?? 0) - (paired.baseline.brierScore ?? 0),
@@ -254,6 +260,38 @@ export function harnessSelfTest(candles, options) {
 
 function pct(value) {
   return value == null ? '   n/a' : `${(value * 100).toFixed(2)}%`;
+}
+
+// Offline decomposition input: per real-paired window, both arms' predicted
+// probabilities plus the realized outcome, the sentiment tilt behind the
+// augmented arm, and the oracle arm's probability on the same window as the
+// "what would perfect sentiment do here" headroom reference. Requested only
+// via --dump-pairs <path>; the headline verdict never depends on this file.
+function dumpDecompositionPairs(candles, series, options, outPath) {
+  const toMs = row => row.timestamp ?? (row.t != null ? row.t * 1000 : null);
+  const oracleArm = runArm(candles, buildControlSeries(candles, 'oracle', options.horizonBars, 1), options);
+  const oracleByIndex = new Map(oracleArm.paired.map(p => [p.index, p.augmented]));
+  const realArm = runArm(candles, series, options);
+  const realIdx = new Set(realArm.paired.map(p => p.index));
+  const lines = [];
+  for (const p of realArm.paired) {
+    const sent = series.get(p.index) || {};
+    const oracle = oracleByIndex.get(p.index) || null;
+    lines.push(JSON.stringify({
+      index: p.index,
+      timestampMs: toMs(candles[p.index]),
+      y: p.baseline.actualUp,
+      p_base: p.baseline.predictedUpProbability,
+      p_aug: p.augmented.predictedUpProbability,
+      p_oracle: oracle ? oracle.predictedUpProbability : null,
+      score: sent.score ?? null,
+      confidence: sent.confidence ?? null,
+    }));
+  }
+  writeFileSync(outPath, lines.join('\n') + '\n');
+  const oracleHit = [...oracleByIndex.keys()].filter(i => realIdx.has(i)).length;
+  console.log(`\n  decomposition pairs: ${lines.length} windows -> ${outPath} `
+    + `(oracle coverage ${oracleHit}/${lines.length})`);
 }
 
 function describe(label, result) {
@@ -322,8 +360,10 @@ function main() {
 
   const horizonMinutes = granularityMinutes * options.horizonBars;
   const series = new Map();
+  // Same seconds-vs-milliseconds fix as runArm: raw candle rows key on `t`.
+  const candleMs = row => row.timestamp ?? (row.t != null ? row.t * 1000 : null);
   for (let index = options.lookbackBars; index < candles.length - options.horizonBars; index += 1) {
-    const row = realByTimestamp.get(candles[index].timestamp);
+    const row = realByTimestamp.get(candleMs(candles[index]));
     if (!row) continue;
     if (Number(row.horizonMinutes) !== horizonMinutes) continue;
     series.set(index, row);
@@ -333,6 +373,9 @@ function main() {
   describe('real recorded sentiment', real);
   describe('paired (identical windows, the actual verdict)', { baseline: real.paired.baseline, augmented: real.paired.augmented, comparison: real.pairedComparison, coinFlip: real.coinFlip });
   console.log(`\n  paired windows: ${real.paired.pairs}`);
+  if (args['dump-pairs']) {
+    dumpDecompositionPairs(candles, series, options, args['dump-pairs']);
+  }
   console.log('\n  by regime (unpaired regime means; read the paired block for the verdict):');
   for (const [regime, arms] of Object.entries(real.byRegime)) {
     if (arms.baseline.samples < 5) continue;

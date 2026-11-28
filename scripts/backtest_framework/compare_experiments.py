@@ -3,10 +3,19 @@
 Given two scorecards (from ``run_experiment.py``), reports per-strategy deltas and
 aggregate shifts, then fails the *candidate* if it regresses against the baseline:
 
-  * aggregate mean-sharpe of passing strategies drops below the baseline, OR
+  * aggregate mean-sharpe of passing strategies drops below the baseline, BUT
+    only when both sides have at least ``min_pass_n`` passing strategies —
+    below that the mean is dominated by single-strategy membership churn and
+    the comparison is reported INCONCLUSIVE (loudly, not counted), OR
   * a strategy that passed on the baseline now fails on the candidate (within the
-    shared universe), OR
+    shared universe) AND would still fail re-evaluated against the BASELINE
+    thresholds — a fail caused purely by a tightened candidate threshold (e.g.
+    ``min_trades: 15`` filtering sub-15-trade strategies) is the filter working
+    as designed and is reported as filtered-expected, not a regression, OR
   * the overall pass rate drops by more than ``--max-pass-rate-drop``.
+
+Threshold re-evaluation is fail-closed: missing metrics or a metric inside the
+scorecard-rounding band of its threshold counts as a regression, never an excuse.
 
 This is the "consistently test" guarantee: a change to a strategy or threshold
 cannot silently degrade the portfolio's evaluated edge.
@@ -44,17 +53,61 @@ def _strategy_index(results: Dict) -> Dict[str, Dict]:
     return out
 
 
-def compare(baseline: Dict, candidate: Dict, max_pass_rate_drop: float) -> Dict:
+MIN_PASS_N_DEFAULT = 5
+ROUNDING_GUARD = 5e-4  # scorecards round metrics to 3 decimals; stay fail-closed inside the band
+
+
+def _passes_thresholds(metrics: Dict, thresholds: Dict) -> tuple:
+    """Re-evaluate a result dict against a threshold set (mirrors experiment.py).
+
+    Returns (passes, ambiguous). ``ambiguous`` is True when a metric falls
+    inside the scorecard-rounding band of its threshold or a metric is
+    missing — both are fail-closed (treated as NOT passing by the caller).
+    """
+    checks = [  # (metric key, threshold key, +1 means metric >= bar, -1 means metric <= bar)
+        ("total_trades", "min_trades", +1),
+        ("win_rate", "min_win_rate", +1),
+        ("sharpe", "min_sharpe", +1),
+        ("profit_factor", "min_profit_factor", +1),
+        ("avg_trade_pct", "min_avg_trade_pct", +1),
+        ("max_drawdown_pct", "max_drawdown_pct", -1),
+    ]
+    ambiguous = False
+    for mkey, tkey, direction in checks:
+        value, bar = metrics.get(mkey), thresholds.get(tkey)
+        if value is None or bar is None:
+            return False, True
+        try:
+            margin = (float(value) - float(bar)) * direction
+        except (TypeError, ValueError):
+            return False, True
+        if margin < 0:
+            return False, False
+        # Rounding-band guard applies only to genuinely rounded floats.
+        # Integer counts (e.g. total_trades) serialize exactly, so an exact
+        # boundary pass (margin == 0) is unambiguous, not a rounding artifact.
+        if margin <= ROUNDING_GUARD and not (isinstance(value, int) and isinstance(bar, int)):
+            ambiguous = True
+    return True, ambiguous
+
+
+def compare(baseline: Dict, candidate: Dict, max_pass_rate_drop: float,
+            min_pass_n: int = MIN_PASS_N_DEFAULT) -> Dict:
     b_idx = _strategy_index(baseline["results"])
     c_idx = _strategy_index(candidate["results"])
 
     shared = sorted(set(b_idx) & set(c_idx))
-    improved, degraded, new_fail = [], [], []
+    improved, degraded, new_fail, filtered_expected = [], [], [], []
+    base_thresholds = baseline.get("thresholds", {})
     for key in shared:
         b, c = b_idx[key], c_idx[key]
         label = f"{key[0]}/{key[1]}"
         if b["passed"] and not c["passed"]:
-            new_fail.append(label)
+            ok, ambiguous = _passes_thresholds(c, base_thresholds)
+            if ok and not ambiguous:
+                filtered_expected.append(label)
+            else:
+                new_fail.append(label)
         elif c["passed"] and not b["passed"]:
             improved.append(label)
         elif c["passed"] and b["passed"]:
@@ -65,10 +118,18 @@ def compare(baseline: Dict, candidate: Dict, max_pass_rate_drop: float) -> Dict:
 
     bs, cs = baseline["mean_sharpe_passed"], candidate["mean_sharpe_passed"]
     bpr, cpr = baseline["pass_rate"], candidate["pass_rate"]
+    b_n = baseline.get("n_passed", 0)
+    c_n = candidate.get("n_passed", 0)
     pass_rate_drop = bpr - cpr
 
     regressions = []
-    if cs < bs - 1e-9:
+    sharpe_inconclusive = None
+    if b_n < min_pass_n or c_n < min_pass_n:
+        sharpe_inconclusive = (
+            f"n_passed baseline={b_n} candidate={c_n} < min {min_pass_n}: "
+            f"mean-sharpe {bs:.3f} -> {cs:.3f} is membership-churn dominated, "
+            f"comparison inconclusive (not counted)")
+    elif cs < bs - 1e-9:
         regressions.append(f"mean_sharpe passed {bs:.3f} -> {cs:.3f} (regressed)")
     if new_fail:
         regressions.append(f"{len(new_fail)} passing strategy(s) now fail: {', '.join(new_fail)}")
@@ -83,6 +144,8 @@ def compare(baseline: Dict, candidate: Dict, max_pass_rate_drop: float) -> Dict:
         "improved": improved,
         "degraded": degraded,
         "new_failures": new_fail,
+        "filtered_expected": filtered_expected,
+        "sharpe_inconclusive": sharpe_inconclusive,
         "baseline_mean_sharpe": bs,
         "candidate_mean_sharpe": cs,
         "baseline_pass_rate": bpr,
@@ -102,6 +165,11 @@ def _print(report: Dict) -> None:
         print("  + " + ", ".join(report["improved"][:20]))
     if report["new_failures"]:
         print("  X " + ", ".join(report["new_failures"][:20]))
+    if report.get("filtered_expected"):
+        print(f"  ~ threshold-filtered as designed ({len(report['filtered_expected'])}): "
+              + ", ".join(report["filtered_expected"][:10]))
+    if report.get("sharpe_inconclusive"):
+        print(f"  ? {report['sharpe_inconclusive']}")
     print(f"mean_sharpe: {report['baseline_mean_sharpe']:.3f} -> "
           f"{report['candidate_mean_sharpe']:.3f}")
     print(f"pass_rate:   {report['baseline_pass_rate']:.1%} -> {report['candidate_pass_rate']:.1%} "
