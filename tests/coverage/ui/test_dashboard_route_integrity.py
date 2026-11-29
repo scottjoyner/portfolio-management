@@ -17,6 +17,7 @@ import ast
 import builtins
 import importlib.util
 import unittest
+from collections import Counter
 from pathlib import Path
 
 
@@ -97,6 +98,55 @@ def route_paths(route_table):
     ]
 
 
+def duplicate_literal_keys(dict_node):
+    """Map literal string keys repeated in one ``ast.Dict`` to their counts.
+
+    The AST keeps every key as written in the source, so a key that Python
+    would silently override at dict-construction time is still visible here.
+    """
+    counts = Counter(
+        key.value
+        for key in dict_node.keys
+        if isinstance(key, ast.Constant) and isinstance(key.value, str)
+    )
+    return {key: count for key, count in counts.items() if count > 1}
+
+
+def route_dicts(method):
+    """Yield handler dicts in a request method: dicts with literal route keys.
+
+    Restricting to keys starting with ``/`` keeps JSON payload dicts (e.g.
+    ``{"error": ...}``) out of the scan while covering any handler table added
+    to either ``do_GET`` or ``do_POST`` in the future.
+    """
+    for node in ast.walk(method):
+        if isinstance(node, ast.Dict) and any(
+            isinstance(key, ast.Constant)
+            and isinstance(key.value, str)
+            and key.value.startswith("/")
+            for key in node.keys
+        ):
+            yield node
+
+
+def duplicate_route_keys(source, methods=("do_GET", "do_POST")):
+    """Map each request method to duplicated literal keys in its handler dicts.
+
+    A duplicate such as two ``"/pnl-attribution"`` entries in the GET table is
+    legal Python but the first handler is silently discarded, so it must be
+    caught statically rather than at runtime.
+    """
+    tree = ast.parse(source)
+    duplicates = {}
+    for method_name in methods:
+        counts = Counter()
+        for dict_node in route_dicts(find_method(tree, method_name)):
+            counts.update(duplicate_literal_keys(dict_node))
+        if counts:
+            duplicates[method_name] = dict(counts)
+    return duplicates
+
+
 def called_names(value):
     """Callable names referenced by one route-table value.
 
@@ -157,6 +207,27 @@ class DashboardHandler:
             api_missing_order_handler({})
         elif path == "/kill-switch":
             api_order_submit({})
+'''
+
+
+# A duplicated literal route key reproduces the old `/pnl-attribution` bug:
+# both entries are valid Python, but the later one silently replaces the
+# earlier one when the dict is built.  The same hazard is shown in do_POST so
+# the checker is proven to cover both request methods, not just the GET table.
+SYNTHETIC_DUPLICATE_SOURCE = '''
+class DashboardHandler:
+    def do_GET(self):
+        handlers = {
+            "/health": lambda: api_health(),
+            "/pnl-attribution": lambda: _pnl_attribution_summary(),
+            "/pnl-attribution": lambda: _broken_handler(),
+        }
+
+    def do_POST(self):
+        handlers = {
+            "/orders/submit": lambda: api_order_submit(),
+            "/orders/submit": lambda: _broken_handler(),
+        }
 '''
 
 
@@ -426,6 +497,32 @@ class TestDashboardRouteHandlerIntegrity(unittest.TestCase):
             {
                 "api_missing_order_handler": ["do_POST"],
                 "api_price_estimates": ["do_GET"],
+            },
+        )
+
+    def test_no_duplicate_literal_route_keys(self):
+        """No GET or POST handler dict repeats a literal route key."""
+        duplicates = duplicate_route_keys(source_of_dashboard_server())
+        self.assertEqual(
+            duplicates, {},
+            msg="silently overridden route keys: " + repr(duplicates),
+        )
+
+    def test_pnl_attribution_aliases_are_distinct(self):
+        """The /pnl-attribution alias family must not contain a repeated key."""
+        tree = ast.parse(source_of_dashboard_server())
+        paths = route_paths(find_route_table(find_do_get(tree)))
+        pnl_paths = [path for path in paths if "pnl" in path and "attribution" in path]
+        self.assertGreaterEqual(len(pnl_paths), 5)
+        self.assertEqual(len(pnl_paths), len(set(pnl_paths)))
+
+    def test_checker_detects_duplicate_route_keys_in_get_and_post(self):
+        """A duplicate like the old /pnl-attribution key is not missed."""
+        self.assertEqual(
+            duplicate_route_keys(SYNTHETIC_DUPLICATE_SOURCE),
+            {
+                "do_GET": {"/pnl-attribution": 2},
+                "do_POST": {"/orders/submit": 2},
             },
         )
 
