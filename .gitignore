@@ -30,7 +30,6 @@ target/
 # --- State backups ---
 *.bak
 *.bak[0-9]
-.venv/
 venv/
 .env/
 
