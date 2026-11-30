@@ -73,14 +73,14 @@ Missing epochs, stale books, invalid accounting versions, unavailable marks, or 
 ### Prerequisites
 
 - Node.js 22
-- pnpm 9.12.3
+- npm 10.9.8
 - Python 3.12
 - Linux is recommended for the local file-locking safety controls
 
 ### Install
 
 ```bash
-pnpm install
+npm ci
 python -m pip install --upgrade pip
 python -m pip install -r deploy/requirements.venv-lock.txt
 ```
@@ -88,15 +88,15 @@ python -m pip install -r deploy/requirements.venv-lock.txt
 ### Validate
 
 ```bash
-pnpm runtime-artifacts:validate
-pnpm test
-pnpm build
+npm run runtime-artifacts:validate
+npm run test
+npm run build
 ```
 
 ### Run the local paper operator console
 
 ```bash
-MODE=mock OPERATOR_AUTH_REQUIRED=false pnpm api
+MODE=mock OPERATOR_AUTH_REQUIRED=false npm run api
 ```
 
 Open:
@@ -119,7 +119,7 @@ Runtime state is intentionally ignored by Git and must not be committed.
 OPERATOR_AUTH_REQUIRED=true \
 OPERATOR_AUTH_TOKEN='replace-with-a-strong-token' \
 MODE=mock \
-pnpm api
+npm run api
 ```
 
 Protected API requests use:
@@ -197,7 +197,7 @@ Merge-critical checks cover:
 - the complete Node test suite;
 - focused coverage for the accounting and competition modules.
 
-The broad legacy Python suite and performance benchmarks run as visible diagnostic jobs. They currently include environment-dependent and historical tests that are useful for debt tracking but are not permitted to hide failures in the merge-critical UI and accounting gates.
+The broad legacy Python suite and performance benchmarks are blocking merge-critical gates: the `release-readiness` aggregate job requires both to succeed. They include environment-dependent and historical tests that are useful for debt tracking, but failures in them block release readiness alongside the UI and accounting gates.
 
 ## Documentation
 
