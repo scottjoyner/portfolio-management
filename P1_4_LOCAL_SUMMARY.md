@@ -6,8 +6,8 @@
 
 ## Files Created and Saved Locally
 
-| File | Location | Size | Purpose |
-|------|----------|------|---------|
+| File | Size | Purpose |
+|------|-----|---------|
 trading_system/onchain/runtime/service.py | 29,276 bytes | Core runtime service (original implementation - unchanged) |
 trading_system/onchain/pollers/service.py | 8,981 bytes | Poller service (NEW P1.4) - Periodic pool polling with health tracking |
 trading_system/onchain/pollers/token_metadata.py | 9,809 bytes | Token metadata poller (NEW P1.4) - Coingecko + ERC20 ABI fetching |
