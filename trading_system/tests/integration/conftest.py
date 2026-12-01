@@ -129,15 +129,3 @@ def postgres_container():
     subprocess.run(["docker", "stop", "trading-integration-test"], capture_output=True)
     subprocess.run(["docker", "rm", "trading-integration-test"], capture_output=True)
 
-import sys
-print(f"DEBUG ALEMBIC: alembic in sys.modules = {'alembic' in sys.modules}")
-try:
-    import alembic
-    print(f"DEBUG ALEMBIC: imported, file={alembic.__file__}")
-    try:
-        from alembic.config import Config
-        print("DEBUG ALEMBIC: Config OK")
-    except Exception as e:
-        print(f"DEBUG ALEMBIC: Config FAIL: {e}")
-except Exception as e:
-    print(f"DEBUG ALEMBIC: import failed: {e}")

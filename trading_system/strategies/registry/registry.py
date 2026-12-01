@@ -52,9 +52,13 @@ from strategies.ensemble.regime_switching_blend import RegimeSwitchingBlendStrat
 from strategies.sentiment.price_acceleration import PriceAccelerationSentimentStrategy
 from strategies.sentiment.return_dispersion import ReturnDispersionFearGreedStrategy
 from strategies.sentiment.volume_attention import VolumeAttentionMomentumStrategy
-from strategies.attention_decision_strategy import (
-    AttentionDecisionStrategyFactory,
-)
+# Attention strategies need PyTorch, which is optional in minimal installs.
+try:
+    from strategies.attention_decision_strategy import (
+        AttentionDecisionStrategyFactory,
+    )
+except Exception:  # pragma: no cover - depends on optional torch dependency
+    AttentionDecisionStrategyFactory = None
 from strategies.timeseries.dfa_alpha import DFAAlphaRegimeStrategy
 from strategies.timeseries.hurst_regime import HurstRegimeStrategy
 from strategies.timeseries.sample_entropy import SampleEntropyRegimeStrategy
@@ -149,10 +153,6 @@ def load_strategies() -> list:
         VpinProxyStrategy(),
         ReturnDispersionFearGreedStrategy(),
         VolumeAttentionMomentumStrategy(),
-        AttentionDecisionStrategyFactory.create_balanced(),
-        AttentionDecisionStrategyFactory.create_conservative(),
-        AttentionDecisionStrategyFactory.create_aggressive(),
-        AttentionDecisionStrategyFactory.create_fast(),
         PriceAccelerationSentimentStrategy(),
         HurstRegimeStrategy(),
         DFAAlphaRegimeStrategy(),
@@ -199,6 +199,19 @@ def load_strategies() -> list:
         PriceChannelBreakoutPullbackStrategy(),
         AdxWeakRangeFadeStrategy(),
     ]
+    if AttentionDecisionStrategyFactory is not None:
+        attention = [
+            AttentionDecisionStrategyFactory.create_balanced(),
+            AttentionDecisionStrategyFactory.create_conservative(),
+            AttentionDecisionStrategyFactory.create_aggressive(),
+            AttentionDecisionStrategyFactory.create_fast(),
+        ]
+        insert_at = next(
+            (i for i, s in enumerate(base) if s.strategy_id == "PriceAccelerationSentiment"),
+            len(base),
+        )
+        base[insert_at:insert_at] = attention
+
     advanced = [GenericSpecStrategy(spec) for spec in advanced_specs()]
     strategies = base + advanced
 

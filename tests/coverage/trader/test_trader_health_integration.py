@@ -10,9 +10,13 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..")
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-logging.disable(logging.CRITICAL)
-
-from coinbase.src.run_trader_v4 import EventTraderV4  # noqa: E402
+# Importing the trader silences logging at module scope; restore the previous
+# level so later suites (notably assertLogs-based ones) still see log records.
+_disabled = logging.root.manager.disable
+try:
+    from coinbase.src.run_trader_v4 import EventTraderV4  # noqa: E402
+finally:
+    logging.disable(_disabled)
 
 
 def _fake_candles(pids):

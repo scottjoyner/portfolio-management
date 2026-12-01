@@ -186,7 +186,10 @@ def install_stubs() -> None:
     # re-export of the canonical trading_system implementation.
     repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     apps = types.ModuleType("apps")
-    apps.__path__ = [os.path.join(repo_root, "apps")]
+    # The repo-root namespace holds the compatibility re-exports (e.g.
+    # apps.paper_exchange.engine); the trading_system tree holds the real API
+    # package used by e2e/integration tests in the same full-suite process.
+    apps.__path__ = [os.path.join(repo_root, "apps"), os.path.join(repo_root, "trading_system", "apps")]
     sys.modules["apps"] = apps
 
     # Inject root-level 'research' package pointing to trading_system.research

@@ -4,7 +4,11 @@ import unittest
 
 import pytest
 
-torch = pytest.importorskip("torch", reason="attention models require PyTorch")
+try:
+    import torch
+    import torch.nn  # noqa: F401 - verify the real package, not a test stub
+except ImportError:
+    pytest.skip("attention models require PyTorch", allow_module_level=True)
 
 from trading_system.core import signal_aggregator as sa
 
