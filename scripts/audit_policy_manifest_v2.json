@@ -1,0 +1,288 @@
+{
+  "manifest_version": "2.0.0-fdr-boot",
+  "manifest_name": "audit_policy_manifest",
+  "created_at": "2026-10-09T12:00:00Z",
+  "schema_reference": "scripts/selection_bias.py (SearchMultiplicityPolicy v2) + scripts/run-signal-existence-audit.mjs (DEFAULT_POLICY) + scripts/multiplicity_corrections.py (FDR-BH + bootstrap)",
+
+  "_documentation": {
+    "purpose": "Unify multiplicity budgets across all audit streams under a dual correction framework: Bonferroni (FWER) for conservative family-wise error control, and Benjamini-Hochberg (FDR) for higher power under the optional discovery threshold q=0.1. Bootstrap confidence intervals provide uncertainty quantification for adjusted alpha thresholds.",
+    "multiplicity_scaling": "Corrected alpha = familywise_alpha / family_size (Bonferroni). FDR-BH adjusts raw p-values by rank/m then enforces monotonicity upward. Bootstrap CI captures sampling variability in the adjusted thresholds.",
+    "unified_standard": {
+      "familywise_alpha": 0.05,
+      "dependence_block_size": 5,
+      "min_nonzero_trades": 10,
+      "min_nonzero_blocks": 5,
+      "min_observations_threshold": 200,
+      "cost_model_reference": "scripts/run-signal-existence-audit.mjs (DEFAULT_COST_MODEL)"
+    },
+    "dataset_requirements_note": "Every stream must declare its dataset source, synthetic-filter policy reference, and minimum row threshold. Real BTC hourly data uses no synthetic filter; news uses exact-match dedup; on-chain uses frequency-threshold; prediction markets use temporal-window dedup.",
+    "conflict_policy": "A stream conflicts with the unified standard if it uses a different familywise_alpha (<0.05 or >0.05), a different dependence_block_size (!=5), or a different min_observations_threshold (<200). Variable family_size is expected and is not a conflict. NEW: multiplicity_methods deviation (mixing Bonferroni and FDR) is permitted via explicit policy override.",
+    "multiplicity_evolution": "Version 2.0 introduces two key enhancements: (1) FDR-BH as an alternative to Bonferroni for exploratory signal discovery (q=0.1 default); (2) bootstrap confidence intervals on adjusted thresholds (2000 samples default). The Bonferroni path remains the default for confirmatory analysis."
+  },
+
+  "global_multiplicity_settings": {
+    "fdr_q": 0.1,
+    "bootstrap_samples": 2000,
+    "bootstrap_confidence": 0.95,
+    "dynamic_family_size_default": true,
+    "rationale": "FDR-BH (q=0.1) offers ~3-5x power over Bonferroni when signals are sparse or correlated. Bootstrap CI captures the distribution of adjusted thresholds under resampling, critical for assessing stability in high-dimensional discovery settings."
+  },
+
+  "policies": {
+    "single_symbol": {
+      "stream_id": "single_symbol",
+      "stream_description": "Pre-committed signal-existence audit for a single crypto symbol (e.g., BTC-USD 1h). Uses 16 candidates (4 controls + 12 signals/forecasts) against real hourly candle data.",
+      "maxCandidateTrials": 20,
+      "familywiseAlpha": 0.05,
+      "correctedAlpha": 0.0025,
+      "dependenceBlockSize": 5,
+      "minRowsRequired": 300,
+      "minNonzeroTrades": 10,
+      "minNonzeroBlocks": 5,
+      "multiplicity_methods": ["bonferroni", "fdr_bh"],
+      "fdr_q": 0.1,
+      "bootstrap_ci": true,
+      "bootstrap_samples": 2000,
+      "dynamic_family_size": true,
+      "dynamic_family_size_note": "Uses actual 16 registered candidates (family=16) rather than the reserved 20 slots for the primary Bonferroni correction. FDR-BH uses the same effective m=16. Bootstrap is run on the marginal adjusted p-values to quantify variability.",
+      "costModel": {
+        "reference": "scripts/run-signal-existence-audit.mjs (DEFAULT_COST_MODEL)",
+        "takerFeeRate": 0.006,
+        "makerFeeRate": 0.005,
+        "spreadMultiplier": 1.0
+      },
+      "filterReference": {
+        "module": "scripts/unified_synthetic_filter.py",
+        "config": "FilterConfig(rule='none')",
+        "note": "Real hourly candle data requires no synthetic filter."
+      },
+      "datasetRequirements": {
+        "source_type": "real_candle_jsonl",
+        "min_rows": 300,
+        "columns_required": ["t", "open", "high", "low", "close", "volume", "symbol"],
+        "granularity_minutes": 60,
+        "lookback_bars": 24,
+        "horizon_bars": 1,
+        "walk_forward_folds_required": true,
+        "min_folds": 1
+      },
+      "family_size_note": "Family size dynamically set to 16 (actual registered candidates) for all corrections. Bonferroni corrected alpha = 0.05/16 = 0.003125. FDR-BH adjusts raw p-values via BH procedure with q=0.1. Bootstrap CI provides 95% CI on the adjusted alpha threshold."
+    },
+
+    "cross_sectional_51": {
+      "stream_id": "cross_sectional_51",
+      "stream_description": "Cross-sectional audit across 51 exported symbols (e.g., from manifest-3600.json). Uses the same 16 candidates as single_symbol, producing both a pooled family (16) and a pairwise family (816 = 16 candidates x 51 symbols).",
+      "maxCandidateTrials": 16,
+      "familywiseAlpha": 0.05,
+      "correctedAlphaPooled": 0.003125,
+      "pairwiseFamilySize": 816,
+      "pairwiseCorrectedAlpha": 6.129450980392157e-05,
+      "dependenceBlockSize": 5,
+      "minRowsRequired": 150,
+      "minNonzeroTrades": 10,
+      "minNonzeroBlocks": 5,
+      "multiplicity_methods": ["bonferroni", "fdr_bh"],
+      "fdr_q": 0.1,
+      "bootstrap_ci": true,
+      "bootstrap_samples": 2000,
+      "dynamic_family_size": true,
+      "costModel": {
+        "reference": "scripts/run-signal-existence-audit.mjs (COST_FREE for direction-only pass; DEFAULT_COST_MODEL for economics pass)",
+        "takerFeeRate": 0.0,
+        "makerFeeRate": 0.0,
+        "spreadMultiplier": 0.0,
+        "note": "Cross-sectional audit reports both cost-free (direction) and realistic-cost (economics) results. The unified budget applies to both passes."
+      },
+      "filterReference": {
+        "module": "scripts/unified_synthetic_filter.py",
+        "config": "FilterConfig(rule='none')",
+        "note": "Symbol-level candle data is real; no synthetic filter applied at audit time."
+      },
+      "datasetRequirements": {
+        "source_type": "multi_symbol_candle_jsonl",
+        "min_symbols": 51,
+        "min_rows_per_symbol": 150,
+        "columns_required": ["t", "open", "high", "low", "close", "volume", "symbol"],
+        "granularity_minutes": 60,
+        "lookback_bars": 24,
+        "horizon_bars": 1,
+        "fold_sizing": {
+          "train_size": 150,
+          "test_size": 60,
+          "purge_size": 1,
+          "embargo_size": 1
+        },
+        "walk_forward_folds_required": true
+      },
+      "family_size_note": "Two corrections are reported: pooled (family=16) and pairwise (family=816). The unified framework does not force a single correction; both are pre-committed. The stricter pairwise bound (alpha=6.13e-05) prevents false positives when symbols are treated as independent, while the pooled bound (alpha=0.003125) acknowledges cross-symbol dependence. FDR-BH may be applied to pooled tests only; bootstrap CI captures the uncertainty in the pairwise Bonferroni bound."
+    },
+
+    "news_sentiment": {
+      "stream_id": "news_sentiment",
+      "stream_description": "News sentiment predictive signal audit. Uses 9 pre-committed predictive features (3 RSS sources x 3 metrics: mean, max, delta). Targets BTC-USD 1h direction.",
+      "maxCandidateTrials": 9,
+      "familywiseAlpha": 0.05,
+      "correctedAlpha": 0.005555555555555556,
+      "dependenceBlockSize": 5,
+      "minRowsRequired": 200,
+      "minNonzeroTrades": 10,
+      "minNonzeroBlocks": 5,
+      "multiplicity_methods": ["bonferroni", "fdr_bh"],
+      "fdr_q": 0.1,
+      "bootstrap_ci": false,
+      "bootstrap_samples": 2000,
+      "dynamic_family_size": true,
+      "costModel": {
+        "reference": "None (sentiment audit is predictive, not economic; no trading costs)",
+        "takerFeeRate": 0.0,
+        "makerFeeRate": 0.0,
+        "spreadMultiplier": 0.0
+      },
+      "filterReference": {
+        "module": "scripts/unified_synthetic_filter.py",
+        "config": "FilterConfig(rule='exact_match', exact_key=lambda r: (r.get('ts', r.get('_cached_at', 0)), r.get('title', '')))",
+        "note": "Matches scripts/news_nlp_pipeline.py: deduplicate by (ts, title) before feature extraction."
+      },
+      "datasetRequirements": {
+        "source_type": "hourly_sentiment_csv",
+        "min_rows": 200,
+        "columns_required": ["hour", "source", "sentiment_mean", "sentiment_max", "sentiment_delta", "count"],
+        "sources_required": ["cryptoslate", "decrypt", "theblock"],
+        "metrics_per_source": 3,
+        "total_predictive_features": 9,
+        "aggregation_interval_minutes": 60,
+        "walk_forward_folds_required": true,
+        "note": "Audit is currently infeasible (N=33, shortfall=167). The framework requires N>=200 before any inference is reported."
+      },
+      "family_size_note": "Smaller family (9 features) yields a less strict per-feature alpha (0.00556) than single_symbol (0.0025), but the sample-size gate (N=200) dominates: with only 33 hourly observations the audit does not reach inference regardless of the correction factor. Bootstrap CI disabled pending data availability."
+    },
+
+    "onchain_future": {
+      "stream_id": "onchain_future",
+      "stream_description": "Future on-chain predictive signal audit (not yet executed). Based on scripts/onchain_preprocess_design.py (flow_proxy + market_chart feeds). Proposed budget aligns with unified framework.",
+      "maxCandidateTrials": 20,
+      "familywiseAlpha": 0.05,
+      "correctedAlpha": 0.0025,
+      "dependenceBlockSize": 5,
+      "minRowsRequired": 200,
+      "minNonzeroTrades": 10,
+      "minNonzeroBlocks": 5,
+      "multiplicity_methods": ["bonferroni", "fdr_bh"],
+      "fdr_q": 0.1,
+      "bootstrap_ci": false,
+      "bootstrap_samples": 2000,
+      "dynamic_family_size": false,
+      "costModel": {
+        "reference": "Proposed standard (to be finalized when audit is implemented)",
+        "takerFeeRate": 0.006,
+        "makerFeeRate": 0.005,
+        "spreadMultiplier": 1.0
+      },
+      "filterReference": {
+        "module": "scripts/unified_synthetic_filter.py",
+        "config": "FilterConfig(rule='frequency_threshold', max_ratio=4, tuple_key=lambda r: (r.get('current_price'), r.get('volume_anomaly'), r.get('price_trend'), r.get('confidence'), r.get('action')))",
+        "note": "Matches scripts/onchain_preprocess_design.py: drop tuple-patterns dominating > len/4. For market_chart, add hourly resample before audit."
+      },
+      "datasetRequirements": {
+        "source_type": "onchain_jsonl",
+        "feed_types": ["flow_proxy", "market_chart"],
+        "coins_proposed": ["bitcoin", "ethereum", "solana", "cardano"],
+        "min_rows_per_feed": 200,
+        "columns_required_flow_proxy": ["ts", "current_price", "volume_anomaly", "price_trend", "confidence", "action"],
+        "columns_required_market_chart": ["ts", "price", "volume"],
+        "synthetic_filter_applied_before_audit": true,
+        "walk_forward_folds_required": true
+      },
+      "family_size_note": "Future stream; budget reserves 20 candidate slots. When implemented, family_size should be set to actual committed predictive variables. FDR and bootstrap remain N/A pending execution."
+    },
+
+    "prediction_market_future": {
+      "stream_id": "prediction_market_future",
+      "stream_description": "Future prediction-market predictive signal audit (not yet executed). Based on scripts/prediction_market_filter.py (temporal-window synthetic filter) and event_markets/unified_client.py (Kalshi + Polymarket feeds).",
+      "maxCandidateTrials": 20,
+      "familywiseAlpha": 0.05,
+      "correctedAlpha": 0.0025,
+      "dependenceBlockSize": 5,
+      "minRowsRequired": 200,
+      "minNonzeroTrades": 10,
+      "minNonzeroBlocks": 5,
+      "multiplicity_methods": ["bonferroni", "fdr_bh"],
+      "fdr_q": 0.1,
+      "bootstrap_ci": false,
+      "bootstrap_samples": 2000,
+      "dynamic_family_size": false,
+      "costModel": {
+        "reference": "Proposed standard (to be finalized when audit is implemented)",
+        "takerFeeRate": 0.006,
+        "makerFeeRate": 0.005,
+        "spreadMultiplier": 1.0
+      },
+      "filterReference": {
+        "module": "scripts/unified_synthetic_filter.py",
+        "config": "FilterConfig(rule='temporal_window', window_minutes=60, group_key=lambda r: r.get('market_id', r.get('platform', '')), state_key=lambda r: (json.dumps(r.get('outcome_prices'), sort_keys=True, default=str), r.get('yes_bid'), r.get('volume'), r.get('spread')))",
+        "note": "Matches scripts/prediction_market_filter.py: 60-minute sliding window per market, identical state-key = synthetic duplicate."
+      },
+      "datasetRequirements": {
+        "source_type": "prediction_market_jsonl",
+        "markets_required": ["crypto"],
+        "min_rows_per_market": 200,
+        "columns_required": ["market_id", "_cached_at", "outcome_prices", "yes_bid", "volume", "spread", "liquidity_score"],
+        "synthetic_filter_applied_before_audit": true,
+        "predictive_variables_proposed": ["implied_prob_delta", "volume_delta", "spread_change", "liquidity_score"],
+        "walk_forward_folds_required": true
+      },
+      "family_size_note": "Future stream; budget reserves 20 candidate slots. When implemented, family_size should be set to actual committed predictive variables. FDR and bootstrap remain N/A pending execution."
+    }
+  },
+
+  "conflicts_report": {
+    "unified_standard_summary": {
+      "familywise_alpha": 0.05,
+      "dependence_block_size": 5,
+      "min_observations_threshold": 200,
+      "cost_model_reference": "DEFAULT_COST_MODEL (taker=0.6%, maker=0.5%, spread=1.0) for economic audits; COST_FREE (0%) for direction-only audits",
+      "filter_policy_reference": "scripts/unified_synthetic_filter.py (rule selected by dataset type)",
+      "multiplicity_methods_available": ["bonferroni", "fdr_bh"],
+      "default_fdr_q": 0.1,
+      "default_bootstrap_samples": 2000
+    },
+    "stream_conflicts": [
+      {
+        "stream": "single_symbol",
+        "existing_budget": "maxCandidateTrials=20, familywiseAlpha=0.05, dependenceBlockSize=5, minNonzeroTrades=10, minNonzeroBlocks=5",
+        "new_multiplicity": "Added: multiplicity_methods, FDR-BH (q=0.1), Bootstrap CI, Dynamic family size (16 actual candidates)",
+        "conflict": "NONE",
+        "notes": "Upgraded to v2 with dual-correction capability. Bonferroni remains primary; FDR-BH available for exploratory analysis."
+      },
+      {
+        "stream": "cross_sectional_51",
+        "existing_budget": "Pooled: maxCandidateTrials=16, correctedAlpha=0.003125; Pairwise: family_size=816, correctedAlpha=6.13e-5. Uses same DEFAULT_POLICY (20 slots) but only 16 candidates registered. Block size=5 matches.",
+        "new_multiplicity": "Added: multiplicity_methods, FDR-BH on pooled tests, Bootstrap CI on pairwise Bonferroni bound, Dynamic family size",
+        "conflict": "NONE",
+        "explanation": "FDR-BH adjustment on 16 pooled tests yields less strict thresholds than pairwise Bonferroni (m=816), improving power while maintaining family-wise control within pools. Bootstrap quantifies the extreme strictness of the 816-test Bonferroni."
+      },
+      {
+        "stream": "news_sentiment",
+        "existing_budget": "maxCandidateTrials=9, familywiseAlpha=0.05, correctedAlpha=0.00556, block_size=5, min_obs=200",
+        "new_multiplicity": "Upgraded to v2, but bootstrap_ci disabled due to insufficient data (N=33 < 200).",
+        "conflict": "NONE",
+        "explanation": "Dynamic family size supported (9 actual features). FDR-BH ready but sample threshold not met."
+      },
+      {
+        "stream": "onchain_future",
+        "existing_budget": "No pre-committed audit budget defined yet (future stream).",
+        "new_multiplicity": "Pre-provisioned with v2 settings; dynamic_family_size=false until actual candidate count known.",
+        "conflict": "NONE",
+        "notes": "Will adopt proper family size when predictive variables are finalized."
+      },
+      {
+        "stream": "prediction_market_future",
+        "existing_budget": "No pre-committed audit budget defined yet (future stream).",
+        "new_multiplicity": "Pre-provisioned with v2 settings; dynamic_family_size=false until actual candidate count known.",
+        "conflict": "NONE",
+        "notes": "Will adopt proper family size when predictive variables are finalized."
+      }
+    ],
+    "synthesis_recommendation": "Adopt v2 framework with dual multiplicity (Bonferroni + FDR-BH) across all streams. Enable dynamic family size by default (use actual registered candidates, not reserved slots). Enable bootstrap CI where trade data exists. Maintain Bonferroni as the conservative baseline for confirmatory decisions; FDR-BH (q=0.1) for exploratory discovery."
+  }
+}

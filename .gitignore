@@ -231,3 +231,7 @@ data/sentiment_harness/sentiment/fear-greed.jsonl
 # The replay that writes them is scripts/run-decision-classifier-replay.mjs.
 scripts/experiments/decision_classifier_replay/
 scripts/experiments/signal_existence_audit/
+.venv/
+data/
+models/
+experiments/

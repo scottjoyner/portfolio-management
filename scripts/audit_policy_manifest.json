@@ -1,0 +1,252 @@
+{
+  "manifest_version": "1.0.0-unified",
+  "manifest_name": "audit_policy_manifest",
+  "created_at": "2026-10-09T00:00:00Z",
+  "schema_reference": "scripts/selection_bias.py (SearchMultiplicityPolicy v2) + scripts/run-signal-existence-audit.mjs (DEFAULT_POLICY)",
+
+  "_documentation": {
+    "purpose": "Unify multiplicity budgets across all audit streams under a single framework. Every stream uses family-wise Bonferroni correction with the same familywise_alpha (0.05) and the same dependence_block_size (5). What changes is the committed family_size (maxCandidateTrials / predictive features), which scales the corrected per-trial alpha inversely.",
+    "multiplicity_scaling": "Corrected alpha = familywise_alpha / family_size. As family_size increases, the per-trial threshold becomes stricter, reducing false-positive rate at the cost of statistical power. For example: single_symbol (family=20) -> alpha=0.0025; cross_sectional_51 pairwise (family=816) -> alpha≈6.13e-5; news_sentiment (family=9) -> alpha≈0.00556. Block-size dependence (block_size=5) does not scale with family size; it is a fixed conservative guard against serial correlation within each walk-forward fold.",
+    "unified_standard": {
+      "familywise_alpha": 0.05,
+      "dependence_block_size": 5,
+      "min_nonzero_trades": 10,
+      "min_nonzero_blocks": 5,
+      "min_observations_threshold": 200,
+      "cost_model_reference": "scripts/run-signal-existence-audit.mjs (DEFAULT_COST_MODEL)"
+    },
+    "dataset_requirements_note": "Every stream must declare its dataset source, synthetic-filter policy reference, and minimum row threshold. Real BTC hourly data uses no synthetic filter; news uses exact-match dedup; on-chain uses frequency-threshold; prediction markets use temporal-window dedup.",
+    "conflict_policy": "A stream conflicts with the unified standard if it uses a different familywise_alpha (<0.05 or >0.05), a different dependence_block_size (!=5), or a different min_observations_threshold (<200). Variable family_size is expected and is not a conflict."
+  },
+
+  "policies": {
+    "single_symbol": {
+      "stream_id": "single_symbol",
+      "stream_description": "Pre-committed signal-existence audit for a single crypto symbol (e.g., BTC-USD 1h). Uses 16 candidates (4 controls + 12 signals/forecasts) against real hourly candle data.",
+      "maxCandidateTrials": 20,
+      "familywiseAlpha": 0.05,
+      "correctedAlpha": 0.0025,
+      "dependenceBlockSize": 5,
+      "minRowsRequired": 300,
+      "minNonzeroTrades": 10,
+      "minNonzeroBlocks": 5,
+      "costModel": {
+        "reference": "scripts/run-signal-existence-audit.mjs (DEFAULT_COST_MODEL)",
+        "takerFeeRate": 0.006,
+        "makerFeeRate": 0.005,
+        "spreadMultiplier": 1.0
+      },
+      "filterReference": {
+        "module": "scripts/unified_synthetic_filter.py",
+        "config": "FilterConfig(rule='none')",
+        "note": "Real hourly candle data requires no synthetic filter."
+      },
+      "datasetRequirements": {
+        "source_type": "real_candle_jsonl",
+        "min_rows": 300,
+        "columns_required": ["t", "open", "high", "low", "close", "volume", "symbol"],
+        "granularity_minutes": 60,
+        "lookback_bars": 24,
+        "horizon_bars": 1,
+        "walk_forward_folds_required": true,
+        "min_folds": 1
+      },
+      "family_size_note": "Family size is the full pre-committed candidate family (20 slots). Even though only 16 candidates are registered today, the budget reserves 20 slots so future expansions do not change the correction factor retroactively."
+    },
+
+    "cross_sectional_51": {
+      "stream_id": "cross_sectional_51",
+      "stream_description": "Cross-sectional audit across 51 exported symbols (e.g., from manifest-3600.json). Uses the same 16 candidates as single_symbol, producing both a pooled family (16) and a pairwise family (816 = 16 candidates × 51 symbols).",
+      "maxCandidateTrials": 16,
+      "familywiseAlpha": 0.05,
+      "correctedAlphaPooled": 0.003125,
+      "pairwiseFamilySize": 816,
+      "pairwiseCorrectedAlpha": 6.129450980392157e-05,
+      "dependenceBlockSize": 5,
+      "minRowsRequired": 150,
+      "minNonzeroTrades": 10,
+      "minNonzeroBlocks": 5,
+      "costModel": {
+        "reference": "scripts/run-signal-existence-audit.mjs (COST_FREE for direction-only pass; DEFAULT_COST_MODEL for economics pass)",
+        "takerFeeRate": 0.0,
+        "makerFeeRate": 0.0,
+        "spreadMultiplier": 0.0,
+        "note": "Cross-sectional audit reports both cost-free (direction) and realistic-cost (economics) results. The unified budget applies to both passes."
+      },
+      "filterReference": {
+        "module": "scripts/unified_synthetic_filter.py",
+        "config": "FilterConfig(rule='none')",
+        "note": "Symbol-level candle data is real; no synthetic filter applied at audit time."
+      },
+      "datasetRequirements": {
+        "source_type": "multi_symbol_candle_jsonl",
+        "min_symbols": 51,
+        "min_rows_per_symbol": 150,
+        "columns_required": ["t", "open", "high", "low", "close", "volume", "symbol"],
+        "granularity_minutes": 60,
+        "lookback_bars": 24,
+        "horizon_bars": 1,
+        "fold_sizing": {
+          "train_size": 150,
+          "test_size": 60,
+          "purge_size": 1,
+          "embargo_size": 1
+        },
+        "walk_forward_folds_required": true
+      },
+      "family_size_note": "Two corrections are reported: pooled (family=16) and pairwise (family=816). The unified framework does not force a single correction; both are pre-committed. The stricter pairwise bound (alpha≈6.13e-5) prevents false positives when symbols are treated as independent, while the pooled bound (alpha≈0.003125) acknowledges cross-symbol dependence. A finding must survive both to be treated as significant."
+    },
+
+    "news_sentiment": {
+      "stream_id": "news_sentiment",
+      "stream_description": "News sentiment predictive signal audit. Uses 9 pre-committed predictive features (3 RSS sources × 3 metrics: mean, max, delta). Targets BTC-USD 1h direction.",
+      "maxCandidateTrials": 9,
+      "familywiseAlpha": 0.05,
+      "correctedAlpha": 0.005555555555555556,
+      "dependenceBlockSize": 5,
+      "minRowsRequired": 200,
+      "minNonzeroTrades": 10,
+      "minNonzeroBlocks": 5,
+      "costModel": {
+        "reference": "None (sentiment audit is predictive, not economic; no trading costs)",
+        "takerFeeRate": 0.0,
+        "makerFeeRate": 0.0,
+        "spreadMultiplier": 0.0
+      },
+      "filterReference": {
+        "module": "scripts/unified_synthetic_filter.py",
+        "config": "FilterConfig(rule='exact_match', exact_key=lambda r: (r.get('ts', r.get('_cached_at', 0)), r.get('title', '')))",
+        "note": "Matches scripts/news_nlp_pipeline.py: deduplicate by (ts, title) before feature extraction."
+      },
+      "datasetRequirements": {
+        "source_type": "hourly_sentiment_csv",
+        "min_rows": 200,
+        "columns_required": ["hour", "source", "sentiment_mean", "sentiment_max", "sentiment_delta", "count"],
+        "sources_required": ["cryptoslate", "decrypt", "theblock"],
+        "metrics_per_source": 3,
+        "total_predictive_features": 9,
+        "aggregation_interval_minutes": 60,
+        "walk_forward_folds_required": true,
+        "note": "Audit is currently infeasible (N=33, shortfall=167). The framework requires N≥200 before any inference is reported."
+      },
+      "family_size_note": "Smaller family (9 features) yields a less strict per-feature alpha (0.00556) than single_symbol (0.0025), but the sample-size gate (N≥200) dominates: with only 33 hourly observations the audit does not reach inference regardless of the correction factor."
+    },
+
+    "onchain_future": {
+      "stream_id": "onchain_future",
+      "stream_description": "Future on-chain predictive signal audit (not yet executed). Based on scripts/onchain_preprocess_design.py (flow_proxy + market_chart feeds). Proposed budget aligns with unified framework.",
+      "maxCandidateTrials": 20,
+      "familywiseAlpha": 0.05,
+      "correctedAlpha": 0.0025,
+      "dependenceBlockSize": 5,
+      "minRowsRequired": 200,
+      "minNonzeroTrades": 10,
+      "minNonzeroBlocks": 5,
+      "costModel": {
+        "reference": "Proposed standard (to be finalized when audit is implemented)",
+        "takerFeeRate": 0.006,
+        "makerFeeRate": 0.005,
+        "spreadMultiplier": 1.0
+      },
+      "filterReference": {
+        "module": "scripts/unified_synthetic_filter.py",
+        "config": "FilterConfig(rule='frequency_threshold', max_ratio=4, tuple_key=lambda r: (r.get('current_price'), r.get('volume_anomaly'), r.get('price_trend'), r.get('confidence'), r.get('action')))",
+        "note": "Matches scripts/onchain_preprocess_design.py: drop tuple-patterns dominating > len/4. For market_chart, add hourly resample before audit."
+      },
+      "datasetRequirements": {
+        "source_type": "onchain_jsonl",
+        "feed_types": ["flow_proxy", "market_chart"],
+        "coins_proposed": ["bitcoin", "ethereum", "solana", "cardano"],
+        "min_rows_per_feed": 200,
+        "columns_required_flow_proxy": ["ts", "current_price", "volume_anomaly", "price_trend", "confidence", "action"],
+        "columns_required_market_chart": ["ts", "price", "volume"],
+        "synthetic_filter_applied_before_audit": true,
+        "walk_forward_folds_required": true
+      },
+      "family_size_note": "Future stream; budget reserves 20 candidate slots to match single_symbol standard. When implemented, the family_size should be set to the actual number of committed predictive variables (e.g., number of tuple-pattern features or hourly aggregated metrics) rather than the reserve budget."
+    },
+
+    "prediction_market_future": {
+      "stream_id": "prediction_market_future",
+      "stream_description": "Future prediction-market predictive signal audit (not yet executed). Based on scripts/prediction_market_filter.py (temporal-window synthetic filter) and event_markets/unified_client.py (Kalshi + Polymarket feeds).",
+      "maxCandidateTrials": 20,
+      "familywiseAlpha": 0.05,
+      "correctedAlpha": 0.0025,
+      "dependenceBlockSize": 5,
+      "minRowsRequired": 200,
+      "minNonzeroTrades": 10,
+      "minNonzeroBlocks": 5,
+      "costModel": {
+        "reference": "Proposed standard (to be finalized when audit is implemented)",
+        "takerFeeRate": 0.006,
+        "makerFeeRate": 0.005,
+        "spreadMultiplier": 1.0
+      },
+      "filterReference": {
+        "module": "scripts/unified_synthetic_filter.py",
+        "config": "FilterConfig(rule='temporal_window', window_minutes=60, group_key=lambda r: r.get('market_id', r.get('platform', '')), state_key=lambda r: (json.dumps(r.get('outcome_prices'), sort_keys=True, default=str), r.get('yes_bid'), r.get('volume'), r.get('spread')))",
+        "note": "Matches scripts/prediction_market_filter.py: 60-minute sliding window per market, identical state-key = synthetic duplicate."
+      },
+      "datasetRequirements": {
+        "source_type": "prediction_market_jsonl",
+        "markets_required": ["crypto"],
+        "min_rows_per_market": 200,
+        "columns_required": ["market_id", "_cached_at", "outcome_prices", "yes_bid", "volume", "spread", "liquidity_score"],
+        "synthetic_filter_applied_before_audit": true,
+        "predictive_variables_proposed": ["implied_prob_delta", "volume_delta", "spread_change", "liquidity_score"],
+        "walk_forward_folds_required": true
+      },
+      "family_size_note": "Future stream; budget reserves 20 candidate slots. Once predictive variables are committed, the corrected alpha should be recalculated as 0.05 / (committed_variables) rather than using the reserve value."
+    }
+  },
+
+  "conflicts_report": {
+    "unified_standard_summary": {
+      "familywise_alpha": 0.05,
+      "dependence_block_size": 5,
+      "min_observations_threshold": 200,
+      "cost_model_reference": "DEFAULT_COST_MODEL (taker=0.6%, maker=0.5%, spread=1.0) for economic audits; COST_FREE (0%) for direction-only audits",
+      "filter_policy_reference": "scripts/unified_synthetic_filter.py (rule selected by dataset type)"
+    },
+    "stream_conflicts": [
+      {
+        "stream": "single_symbol",
+        "existing_budget": "maxCandidateTrials=20, familywiseAlpha=0.05, dependenceBlockSize=5, minNonzeroTrades=10, minNonzeroBlocks=5",
+        "unified_standard": "Same as existing (exact match)",
+        "conflict": "NONE",
+        "notes": "Single-symbol audit is the reference implementation for the unified framework. Its DEFAULT_POLICY is adopted as the standard."
+      },
+      {
+        "stream": "cross_sectional_51",
+        "existing_budget": "Pooled: maxCandidateTrials=16, correctedAlpha=0.003125; Pairwise: family_size=816, correctedAlpha≈6.13e-5. Uses same DEFAULT_POLICY (20 slots) but only 16 candidates registered. Block size=5 matches.",
+        "unified_standard": "familywiseAlpha=0.05, dependenceBlockSize=5, minRowsRequired=200",
+        "conflict": "PARTIAL (expected, not an error)",
+        "explanation": "The pairwise corrected alpha (6.13e-5) is much stricter than the single-symbol standard (0.0025) because the family is 816 tests instead of 20. This is the intended behavior of Bonferroni correction: larger families get stricter thresholds. The unified framework preserves both pooled and pairwise budgets rather than forcing a single family size. There is no conflict in framework parameters (alpha, block size, min observations).",
+        "resolution": "Keep both budgets in manifest; do not collapse pairwise into the 20-slot reserve."
+      },
+      {
+        "stream": "news_sentiment",
+        "existing_budget": "maxCandidateTrials=9, familywiseAlpha=0.05, correctedAlpha≈0.00556, block_size=5, min_obs=200",
+        "unified_standard": "Same framework; family_size differs (9 vs 20 reserve)",
+        "conflict": "NONE (expected difference)",
+        "explanation": "News sentiment uses 9 predictive features (3 sources × 3 metrics). The corrected alpha (0.00556) is less strict than single_symbol (0.0025) because the family is smaller. This is correct under Bonferroni. The only structural issue is data: current N=33 < 200, so the audit does not reach inference regardless of the budget.",
+        "resolution": "Maintain 9-feature budget in manifest; require N≥200 before reporting results."
+      },
+      {
+        "stream": "onchain_future",
+        "existing_budget": "No pre-committed audit budget defined yet (future stream).",
+        "unified_standard": "Proposed: maxCandidateTrials=20, correctedAlpha=0.0025, block_size=5, minRowsRequired=200",
+        "conflict": "NONE (no existing budget to conflict)",
+        "notes": "When the on-chain audit is implemented, the family_size should be set to the actual number of committed predictive variables (e.g., tuple-pattern features or hourly metrics) rather than the reserve budget."
+      },
+      {
+        "stream": "prediction_market_future",
+        "existing_budget": "No pre-committed audit budget defined yet (future stream).",
+        "unified_standard": "Proposed: maxCandidateTrials=20, correctedAlpha=0.0025, block_size=5, minRowsRequired=200",
+        "conflict": "NONE (no existing budget to conflict)",
+        "notes": "Similar to onchain_future: reserve budget is 20 slots, but final corrected alpha must be computed from the committed predictive variables (e.g., implied_prob_delta, volume_delta, spread_change, liquidity_score) once the audit framework is implemented."
+      }
+    ],
+    "synthesis_recommendation": "Unify framework parameters (alpha=0.05, block_size=5, min_obs=200, synthetic filter by dataset type) across all streams. Allow family_size to vary per stream according to the pre-committed number of predictive variables or candidate trials. Report both pooled and pairwise corrections for cross-sectional streams. Do not relax budgets post-hoc to force significance."
+  }
+}
